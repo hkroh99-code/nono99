@@ -55,6 +55,14 @@ a { color: var(--s-accent); }
 .hud .v { font-family: var(--font-mono); color: var(--s-ink); font-variant-numeric: tabular-nums; }
 .stage-hint { position: absolute; left: 12px; bottom: 10px; font-size: .75rem; color: var(--s-ink-3); pointer-events: none; }
 .stage-controls { position: absolute; right: 12px; bottom: 10px; display: flex; gap: .4rem; }
+/* v1.2 화질 버튼 */
+.sim-quality {
+  position: absolute; right: 12px; top: 12px; z-index: 3; font: 600 .72rem/1 var(--font-body, sans-serif);
+  color: var(--s-ink-2); background: rgba(10, 15, 30, .72); border: 1px solid var(--s-line); border-radius: 999px;
+  padding: .38rem .7rem; cursor: pointer; backdrop-filter: blur(4px);
+}
+.sim-quality:hover, .sim-quality:focus-visible { color: var(--s-ink); border-color: var(--s-accent); }
+.stage.has-quality .stage-overlay { right: 112px; }
 
 .panel { background: var(--s-panel); border-left: 1px solid var(--s-line); overflow-y: auto; min-height: 0; padding: 0 0 2rem; }
 .panel-sec { padding: .9rem 1rem; border-bottom: 1px solid var(--s-line); display: grid; gap: .65rem; }
