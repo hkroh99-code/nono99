@@ -55,7 +55,7 @@
   var THREE = window.THREE, K = window.SimKit, ui = K.ui, fmt = K.fmt, C = K.C;
   var CL = C.c, E = C.e, MEV = C.MeV;
   var LAB_CAM = [[11, 10.5, 15.5], [0, 3.2, 0]];
-  var RING_CAM = [[0, 10.5, 12.5], [0, 0.6, 0]];
+  var RING_CAM = [[0, 12.2, 14.6], [0, 1.1, 0]];
   var sim = K.create({ stage: document.getElementById("stage"), cameraPos: LAB_CAM[0], target: LAB_CAM[1] });
   var panel = document.getElementById("panel");
   var mode = "lab";
@@ -169,7 +169,7 @@
     sps: { name: "SPS", R: 741.3, C: 6911, p0: 26, p1: 450, note: "26 GeV/c → 450 GeV/c" },
     ps: { name: "PS", R: 70.08, C: 628.3, p0: 2.784, p1: 26, note: "2.78 GeV/c(운동에너지 2 GeV) → 26 GeV/c" }
   };
-  var TOL = 0.02, EXAG = 5, RD = 6, RING_Y = 1.0, RAMP_REAL = 15;
+  var TOL = 0.02, EXAG = 5, RD = 6, RING_Y = 1.95, RAMP_REAL = 15;   // RING_Y: 빔 높이(저온유지 용기가 바닥 위에 놓이도록)
   var ringSecs = [];
   var rSec = ui.section(panel, "싱크로트론 링", "링 반지름 R은 고정입니다. 빔의 운동량 p가 커지는 만큼 B도 함께 올려야 궤도 반지름 r = p/(0.3·B)가 R에 머뭅니다. 단위: p [GeV/c], B [T], r [m]."); ringSecs.push(rSec);
   var ringSel = ui.select(rSec, { id: "ring", label: "링 선택", value: "lhc", options: [
@@ -215,32 +215,165 @@
     { key: "pl", label: "손실 지점 p", unit: "GeV/c" }
   ] });
 
-  /* ======================= 실험실 모드: 장면 ======================= */
+  /* ======================= 실험실 모드: 장면 (실사풍 H형 전자석) =======================
+     아래·위 극편 사이(높이 0~8, 가로세로 ±5)가 균일 자기장 영역 = 유리 진공 체임버.
+     아래 극편 위의 측정판 격자(1칸 = 화면 1단위)는 그대로 축척 기준입니다.
+     위에서 내려다보면 위쪽 극편·코일·요크가 자동으로 투명해져 궤적이 가려지지 않습니다. */
   var labG = new THREE.Group(); sim.scene.add(labG);
   var BOX = { x: 5, z: 5, y0: 0, y1: 8 };
   var Y_START = 0.8;
+  var LAB_FLOOR = -2.6;
+  var PI = Math.PI;
+  var upperMats = [];                 // 위에서 볼 때 투명해지는 재질
+  function coilTexture() {             // 코일 감긴 선: 가로 줄무늬
+    var cv = document.createElement("canvas"); cv.width = 4; cv.height = 64;
+    var g = cv.getContext("2d");
+    for (var y = 0; y < 64; y++) { var f = 0.5 + 0.5 * Math.sin((y % 8) / 8 * PI); var v = Math.round(110 + 145 * Math.pow(f, 0.6)); g.fillStyle = "rgb(" + v + "," + v + "," + v + ")"; g.fillRect(0, y, 4, 1); }
+    var t = new THREE.CanvasTexture(cv); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(1, 3.2); t.encoding = THREE.sRGBEncoding; return t;
+  }
+  var coilTex = coilTexture();
+  function labMats(up) {
+    var m = {
+      yoke: K.mat.paint(0x6e2d27, { roughness: 0.55 }), pole: K.mat.steel({ color: 0x9aa1aa, roughness: 0.4 }),
+      coilSide: K.mat.copper({ roughness: 0.35 }), coilCap: K.mat.copper({ color: 0xb8673a, roughness: 0.45 }), bolt: K.mat.steel({ color: 0x8d949c })
+    };
+    m.coilSide.map = coilTex; m.coilSide.bumpMap = coilTex; m.coilSide.bumpScale = 0.02;
+    if (up) Object.keys(m).forEach(function (k) { upperMats.push(m[k]); });
+    return m;
+  }
+  var LO = labMats(false), UP = labMats(true);
+  var labFrameMat = K.mat.steel({ color: 0xc4cad2, roughness: 0.3 });
+  function addBox(w, h, d, mat, x, y, z, up) {
+    var b = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat); b.position.set(x, y, z);
+    if (up) b.userData.noShadow = true;          // 윗부분은 그림자를 만들지 않음(자기장 영역이 어두워지지 않게)
+    labG.add(b); return b;
+  }
+  function coil(y0, depth, M, up) {
+    var s = new THREE.Shape(), o = 6.8, ro = 1.0, ri = 0.25, i = 6.08;
+    s.moveTo(-o + ro, -o); s.lineTo(o - ro, -o); s.quadraticCurveTo(o, -o, o, -o + ro); s.lineTo(o, o - ro); s.quadraticCurveTo(o, o, o - ro, o);
+    s.lineTo(-o + ro, o); s.quadraticCurveTo(-o, o, -o, o - ro); s.lineTo(-o, -o + ro); s.quadraticCurveTo(-o, -o, -o + ro, -o);
+    var h = new THREE.Path();
+    h.moveTo(-i + ri, -i); h.quadraticCurveTo(-i, -i, -i, -i + ri); h.lineTo(-i, i - ri); h.quadraticCurveTo(-i, i, -i + ri, i);
+    h.lineTo(i - ri, i); h.quadraticCurveTo(i, i, i, i - ri); h.lineTo(i, -i + ri); h.quadraticCurveTo(i, -i, i - ri, -i); h.lineTo(-i + ri, -i);
+    s.holes.push(h);
+    var g = new THREE.ExtrudeGeometry(s, { depth: depth - 0.08, bevelEnabled: true, bevelThickness: 0.04, bevelSize: 0.04, bevelSegments: 2, curveSegments: 10 });
+    var c = new THREE.Mesh(g, [M.coilCap, M.coilSide]);
+    c.rotation.x = -PI / 2; c.position.y = y0 + 0.04;
+    if (up) c.userData.noShadow = true;
+    labG.add(c);
+    // 전류 단자 + 냉각수 호스
+    var term = addBox(0.5, depth * 0.7, 0.9, M.coilCap, 7.0, y0 + depth / 2, 3.2, up);
+    [-0.25, 0.25].forEach(function (dz) {
+      addBox(1.5, 0.08, 0.16, M.coilSide, 7.9, y0 + depth / 2 + 0.12, 3.2 + dz, up);
+      var hose = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3([
+        new THREE.Vector3(7.25, y0 + depth / 2 - 0.15, 3.2 + dz), new THREE.Vector3(7.9, y0 + depth / 2 - 0.5, 3.6 + dz * 2), new THREE.Vector3(8.5, y0 + depth / 2 - 0.3, 4.4 + dz * 2)]), 24, 0.06, 8), hoseMat);
+      if (up) hose.userData.noShadow = true;
+      labG.add(hose);
+    });
+    return term;
+  }
+  var hoseMat = K.mat.plastic(0x1a1d22, { roughness: 0.6 });
   (function () {
-    var edges = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(10, 8, 10)), new THREE.LineBasicMaterial({ color: 0x3a4670 }));
-    edges.position.set(0, 4, 0); labG.add(edges);
-    var floor = new THREE.Mesh(new THREE.PlaneGeometry(10, 10), new THREE.MeshBasicMaterial({ color: 0x7f9cff, transparent: true, opacity: 0.04, side: THREE.DoubleSide, depthWrite: false }));
-    floor.rotation.x = -Math.PI / 2; floor.position.y = 0.01; labG.add(floor);
+    // C형 전자석: 아래 요크 판 + 극편 + 측정판 + 코일 / 위쪽 같은 구성 / 뒤쪽 귀환 요크 (앞·옆은 열려 있어 잘 보임)
+    var ZB = -7.8, SZ = 15.2, SC = (6.6 + (ZB - 0.8)) / 2;
+    addBox(14.8, 1.4, SZ, LO.yoke, 0, -1.7, SC);
+    addBox(12, 0.97, 12, LO.pole, 0, -0.515, 0);
+    addBox(12, 0.02, 12, K.mat.plastic(0x0e1424, { roughness: 0.75 }), 0, -0.02, 0);
+    coil(-0.95, 0.8, LO, false);
+    addBox(12, 1.57, 12, UP.pole, 0, 8.815, 0, true);
+    coil(8.62, 0.85, UP, true);
+    addBox(14.8, 1.4, SZ, UP.yoke, 0, 10.3, SC, true);
+    addBox(14.8, 5.2, 1.6, LO.yoke, 0, 1.6, ZB);
+    addBox(14.8, 5.4, 1.6, UP.yoke, 0, 6.9, ZB, true);
+    // 바닥 받침
+    [4.6, -6.6].forEach(function (z) { addBox(15.2, 0.2, 1.4, K.mat.iron(), 0, LAB_FLOOR + 0.1, z); });
+    // 볼트 머리 (요크 판 앞면, 귀환 요크 옆면)
+    var bolts = [], ub = [], boltGeo = new THREE.CylinderGeometry(0.11, 0.11, 0.08, 6).rotateX(PI / 2), boltGeoX = boltGeo.clone().rotateY(PI / 2);
+    [-6.6, -4.4, -2.2, 0, 2.2, 4.4, 6.6].forEach(function (x) { bolts.push([x, -1.7, 6.64, 0]); ub.push([x, 10.3, 6.64, 0]); });
+    [-1, 1].forEach(function (sx) {
+      [-0.4, 1.6, 3.6].forEach(function (y) { bolts.push([sx * 7.44, y, ZB, 1]); });
+      [5.6, 7.6, 9.4].forEach(function (y) { ub.push([sx * 7.44, y, ZB, 1]); });
+    });
+    var m4 = new THREE.Matrix4();
+    function boltSet(list, mat, up) {
+      [0, 1].forEach(function (kind) {
+        var sub = list.filter(function (b) { return b[3] === kind; });
+        var im = new THREE.InstancedMesh(kind ? boltGeoX : boltGeo, mat, sub.length);
+        sub.forEach(function (b, i) { im.setMatrixAt(i, m4.makeTranslation(b[0], b[1], b[2])); });
+        if (up) im.userData.noShadow = true;
+        labG.add(im);
+      });
+    }
+    boltSet(bolts, LO.bolt, false); boltSet(ub, UP.bolt, true);
+
+    // 자기장 영역 = 유리 진공 체임버 (가는 스테인리스 틀 + 거의 투명한 유리)
+    var fr = [];
+    [-1, 1].forEach(function (sx) { [-1, 1].forEach(function (sz) { fr.push([0.07, 8, 0.07, sx * 5, 4, sz * 5]); }); });
+    [0.04, 7.96].forEach(function (y) {
+      [-1, 1].forEach(function (s) { fr.push([10.07, 0.07, 0.07, 0, y, s * 5]); fr.push([0.07, 0.07, 10.07, s * 5, y, 0]); });
+    });
+    fr.forEach(function (f) { var b = addBox(f[0], f[1], f[2], labFrameMat, f[3], f[4], f[5]); b.userData.noShadow = true; });
+    var gm = K.mat.glass({ opacity: 0.05, side: THREE.DoubleSide });
+    [[0, 4, 5, 0], [0, 4, -5, 0], [5, 4, 0, PI / 2], [-5, 4, 0, PI / 2]].forEach(function (g) {
+      var p = new THREE.Mesh(new THREE.PlaneGeometry(10, 7.9), gm); p.position.set(g[0], g[1], g[2]); p.rotation.y = g[3]; p.renderOrder = 1; labG.add(p);
+    });
   })();
+  // 측정판 격자: 1칸 = 화면 1단위 (축척 기준)
+  var labGrid = new THREE.GridHelper(12, 12, 0x6a80c8, 0x3a4a7c);
+  labGrid.material.transparent = true; labGrid.material.opacity = 0.75; labGrid.material.depthWrite = false;
+  labGrid.position.y = 0.004; labG.add(labGrid);
+
   var fieldArrows = [];
   [-3.75, -1.25, 1.25, 3.75].forEach(function (x) {
     [-3.75, -1.25, 1.25, 3.75].forEach(function (z) {
       var a = new THREE.ArrowHelper(new THREE.Vector3(0, 1, 0), new THREE.Vector3(x, 0.2, z), 7.6, K.COLORS.field, 0.45, 0.22);
-      a.line.material.transparent = true; a.line.material.opacity = 0.22;
-      a.cone.material.transparent = true; a.cone.material.opacity = 0.5;
+      a.line.material.transparent = true; a.line.material.opacity = 0.3;
+      a.cone.material.color.copy(new THREE.Color(K.COLORS.field)).multiplyScalar(1.6);
+      a.cone.material.transparent = true; a.cone.material.opacity = 0.75;
+      a.cone.userData.noShadow = true;
       labG.add(a); fieldArrows.push(a);
     });
   });
+  // 자기장선을 따라 흐르는 빛 점 (B 방향을 은은하게 보여 줌)
+  var flowN = 48, flowPos = new Float32Array(flowN * 3), flowPh = new Float32Array(flowN);
+  for (var fi = 0; fi < flowN; fi++) {
+    var fa = fieldArrows[fi % 16].position; flowPos[fi * 3] = fa.x; flowPos[fi * 3 + 2] = fa.z; flowPh[fi] = (Math.floor(fi / 16) + Math.random() * 0.6) / 3;
+  }
+  var flowGeo = new THREE.BufferGeometry(); flowGeo.setAttribute("position", new THREE.BufferAttribute(flowPos, 3));
+  var flowPts = new THREE.Points(flowGeo, new THREE.PointsMaterial({ size: 0.22, map: K.softDot(), color: new THREE.Color(K.COLORS.field).multiplyScalar(1.3),
+    transparent: true, opacity: 0.8, blending: THREE.AdditiveBlending, depthWrite: false }));
+  flowPts.frustumCulled = false; labG.add(flowPts);
   var bLabel = K.label("B (위 방향)", { height: 0.5, color: "#a9b8ff" }); bLabel.position.set(-3.75, 8.6, -3.75); labG.add(bLabel);
 
   var trail = K.Trail(labG, { max: 5000, color: PRE.proton.color });
-  var dot = new THREE.Mesh(new THREE.SphereGeometry(0.16, 16, 12), new THREE.MeshBasicMaterial({ color: PRE.proton.color }));
+  var dot = new THREE.Mesh(new THREE.SphereGeometry(0.12, 16, 12), new THREE.MeshBasicMaterial({ color: PRE.proton.color }));
+  var dotGlow = K.glowSprite(PRE.proton.color, 1.1, 1.8); dot.add(dotGlow);
   labG.add(dot);
-  var gun = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.2, 0.8, 16), new THREE.MeshStandardMaterial({ color: 0x8a93b3, metalness: 0.4, roughness: 0.5 }));
+  // 발사 장치: 스테인리스 몸체 + 구리 노즐 + 빛나는 출구, 받침 기둥
+  var gun = new THREE.Group();
+  (function () {
+    var st = K.mat.steel(), cu = K.mat.copper();
+    var body = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.17, 0.5, 24), st); body.position.y = -0.1; gun.add(body);
+    var fl = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.25, 0.06, 24), st); fl.position.y = -0.33; gun.add(fl);
+    var fl2 = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.05, 24), st); fl2.position.y = 0.15; gun.add(fl2);
+    var nz = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.13, 0.22, 20), cu); nz.position.y = 0.29; gun.add(nz);
+    var cap = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 0.04, 20), K.mat.carbon()); cap.position.y = -0.38; gun.add(cap);
+  })();
+  var muzzle = K.glowSprite(PRE.proton.color, 0.5, 1.4); muzzle.position.y = 0.42; gun.add(muzzle);
   labG.add(gun);
+  var gunPost = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 1, 12), K.mat.steel({ color: 0x8b929b }));
+  labG.add(gunPost);
+  var gunBase = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.26, 0.05, 24), K.mat.iron()); labG.add(gunBase);
+  function setDotColor(c) {
+    dot.material.color.set(c).multiplyScalar(2.6);
+    dotGlow.material.color.set(c).multiplyScalar(1.8);
+    muzzle.material.color.set(c).multiplyScalar(1.4);
+  }
+  function placeGunPost() {
+    var gy = Math.max(0.05, gun.position.y - 0.2);
+    gunPost.scale.set(1, gy, 1); gunPost.position.set(gun.position.x, gy / 2, gun.position.z);
+    gunBase.position.set(gun.position.x, 0.025, gun.position.z);
+  }
   var vArrow = K.arrow(new THREE.Vector3(), new THREE.Vector3(1, 0, 0), 1.4, 0xe6e9f4); labG.add(vArrow);
   var fArrow = K.arrow(new THREE.Vector3(), new THREE.Vector3(0, 0, 1), 1.4, 0xf0a35e); labG.add(fArrow);
   var vLab = K.label("v", { height: 0.45, bg: false, color: "#e6e9f4" }); labG.add(vLab);
@@ -294,11 +427,12 @@
       theta: 0, lastAng: Math.atan2(vel.z, vel.x), pts: [], rm: NaN, Tm: NaN, pitchM: NaN, y0: start.y / scale, steps: 0, wait: 0,
       center: P.q === 0 ? null : new THREE.Vector3(start.x, Y_START, start.z + sgn * rd)
     };
-    trail.clear(); trail.setColor(P.color); dot.material.color.set(P.color);
+    trail.clear(); trail.setColor(P.color); dot.material.color.set(P.color); setDotColor(P.color);
     trail.push(start);
     // 발사 장치
     gun.position.copy(start).add(new THREE.Vector3(-Math.cos(P.a), -Math.sin(P.a), 0).multiplyScalar(0.45));
     gun.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), new THREE.Vector3(Math.cos(P.a), Math.sin(P.a), 0));
+    placeGunPost();
     // 이론 궤도 원
     if (P.q !== 0) {
       for (var i = 0; i <= 128; i++) {
@@ -505,40 +639,137 @@
     leg1.textContent = leg;
   }
 
-  /* ======================= 링 모드: 장면과 물리 ======================= */
+  /* ======================= 링 모드: 장면과 물리 =======================
+     실사풍 LHC 터널: 파란 저온유지 용기(위쪽 절반을 잘라 낸 단면) 안에 철 요크·코일·빔관 2개.
+     바깥쪽 빔관(반지름 RD)이 이 모의실험의 빔이고, 빨간 선 = 빔관 벽(±2%), 초록 점선 = 링 반지름 R. */
   var ringG = new THREE.Group(); ringG.visible = false; sim.scene.add(ringG);
   var ringParts = { magnets: [], bunches: [], built: null };
-  var pipe = new THREE.Mesh(new THREE.TorusGeometry(RD, RD * TOL * EXAG, 16, 120), new THREE.MeshStandardMaterial({ color: 0x5a6a9a, transparent: true, opacity: 0.16, side: THREE.DoubleSide, depthWrite: false }));
-  pipe.rotation.x = Math.PI / 2; pipe.position.y = RING_Y; ringG.add(pipe);
+  var C1 = RD, C2 = RD - 1.9, RC = (C1 + C2) / 2;      // 두 빔관 중심, 요크 중심 반지름
+  /* y축 둘레 회전체 (단면 loop = [[r, y, 날카로움]], r–y 평면 반시계 방향). 일부만 돌리면 잘린 면에 뚜껑을 붙임 */
+  function ringSolid(loop, phi0, phiL, mat, segs, capMat) {
+    var g = new THREE.Group(), pts = [];
+    loop.forEach(function (p, i) { var v = new THREE.Vector2(p[0], p[1]); pts.push(v); if (p[2] && i > 0) pts.push(v.clone()); });
+    pts.push(new THREE.Vector2(loop[0][0], loop[0][1]));
+    g.add(new THREE.Mesh(new THREE.LatheGeometry(pts, segs || 128, phi0 || 0, phiL || PI * 2), mat));
+    if (phiL && phiL < PI * 2 - 1e-3) {
+      var capGeo = new THREE.ShapeGeometry(new THREE.Shape(loop.map(function (p) { return new THREE.Vector2(p[0], p[1]); })));
+      [phi0, phi0 + phiL].forEach(function (ph) { var c = new THREE.Mesh(capGeo, capMat || mat); c.rotation.y = ph - PI / 2; g.add(c); });
+    }
+    ringG.add(g); return g;
+  }
+  function semiAnnulus(c, r0, r1, y, n) {        // 아래쪽 반원 고리 단면
+    var L = [], i;
+    for (i = 0; i <= n; i++) { var t = i / n * PI; L.push([c - r1 * Math.cos(t), y - r1 * Math.sin(t), i === 0 || i === n]); }
+    for (i = 0; i <= n; i++) { var a = -i / n * PI; L.push([c + r0 * Math.cos(a), y + r0 * Math.sin(a), i === 0 || i === n]); }
+    return L;
+  }
+  function semiEllipseShell(c, a, b, th, y, n) {
+    var L = [], i;
+    for (i = 0; i <= n; i++) { var t = i / n * PI; L.push([c - a * Math.cos(t), y - b * Math.sin(t), i === 0 || i === n]); }
+    for (i = n; i >= 0; i--) { var u = i / n * PI; L.push([c - (a - th) * Math.cos(u), y - (b - th) * Math.sin(u), i === 0 || i === n]); }
+    return L;
+  }
+  function superPt(c, a, b, t, y) {               // 네모난 타원(초타원, n = 4)
+    var ct = Math.cos(t), st = Math.sin(t);
+    return [c - a * Math.sign(ct) * Math.sqrt(Math.abs(ct)), y - b * Math.sqrt(Math.abs(st))];
+  }
+  function plainMat(c, metal, rough) { return new THREE.MeshStandardMaterial({ color: c, metalness: metal, roughness: rough }); }
+  var RM = {
+    // 회전체 단면에는 결무늬(brushed) 맵이 소용돌이처럼 보이므로 무늬 없는 재질을 씀
+    vessel: K.mat.paint(0x2459b0, { roughness: 0.42 }), mli: plainMat(0xa9b0b8, 0.85, 0.36), yoke: plainMat(0x30343b, 0.45, 0.7),
+    collar: plainMat(0x6d747c, 0.7, 0.45), coil: K.mat.paint(0x7a5c38, { roughness: 0.55 }),
+    screen: plainMat(0x4a2c1e, 0.45, 0.62), band: plainMat(0x7d858e, 0.75, 0.4),
+    concrete: K.mat.concrete({ color: 0x3a3d43 }), wall: K.mat.concrete({ color: 0x50545b }), tray: plainMat(0xb9bfc6, 0.8, 0.45), jack: K.mat.iron(),
+    yellow: K.mat.paint(0xe0b22a, { roughness: 0.6 })
+  };
+  RM.mli.bumpMap = K.mat.concrete().bumpMap; RM.mli.bumpScale = 0.03;
+  RM.coil.emissive = new THREE.Color(0x3f6cff); RM.coil.emissiveIntensity = 0.1;   // 자석 세기(B)에 따라 푸르게 빛남
+  RM.vessel.side = THREE.DoubleSide; RM.band.side = THREE.DoubleSide; RM.wall.side = THREE.DoubleSide;
+  ringParts.magnets.push(RM.coil);
+  (function () {
+    var Y = RING_Y;
+    // 저온유지 용기(파란 원통의 아래 절반) + 단열 포일
+    ringSolid(semiEllipseShell(RC, 2.6, 1.8, 0.06, Y, 24), 0, 0, RM.vessel, 160);
+    var mli = [], i, n = 24;
+    for (i = 0; i <= n; i++) { var p = superPt(RC, 2.18, 1.36, i / n * PI, Y); mli.push([p[0], p[1], i === 0 || i === n]); }
+    for (i = n; i >= 0; i--) { var q = superPt(RC, 2.14, 1.33, i / n * PI, Y); mli.push([q[0], q[1], i === 0 || i === n]); }
+    ringSolid(mli, 0, 0, RM.mli, 128);
+    // 철 요크 단면 (빔관 2개 자리가 파인 모양)
+    var yk = [], RCOL = 0.9;
+    for (i = 0; i <= 28; i++) { var s = superPt(RC, 2.1, 1.3, i / 28 * PI, Y); yk.push([s[0], s[1], i === 0 || i === 28]); }
+    [C1, C2].forEach(function (c) {
+      for (var j = 0; j <= 14; j++) { var a = -j / 14 * PI; yk.push([c + RCOL * Math.cos(a), Y + RCOL * Math.sin(a), j === 0 || j === 14]); }
+    });
+    ringSolid(yk, 0, 0, RM.yoke, 128);
+    // 빔관마다: 스테인리스 칼라 · 초전도 코일 · 구리 빔 스크린
+    [C1, C2].forEach(function (c) {
+      ringSolid(semiAnnulus(c, 0.78, 0.9, Y, 12), 0, 0, RM.collar, 128);
+      ringSolid(semiAnnulus(c, 0.6, 0.78, Y, 12), 0, 0, RM.coil, 128);
+      ringSolid(semiAnnulus(c, 0.575, 0.6, Y, 12), 0, 0, RM.screen, 128);
+    });
+    // 자석 16개 사이 이음매(벨로스 띠)
+    for (var k = 0; k < 16; k++) {
+      var ph = k / 16 * PI * 2;
+      ringSolid(semiEllipseShell(RC, 2.68, 1.88, 0.1, Y, 16), ph - 0.025, 0.05, RM.band, 2);
+    }
+    // 받침 잭
+    var jl = [], m4 = new THREE.Matrix4();
+    for (k = 0; k < 32; k++) { var t = (k + 0.5) / 32 * PI * 2; jl.push([RC * Math.cos(t), RC * Math.sin(t)]); }
+    var jackH = Y - 1.8 + 0.05;
+    var jm = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.13, 0.16, jackH, 14), RM.jack, jl.length);
+    var pm = new THREE.InstancedMesh(new THREE.BoxGeometry(0.55, 0.05, 0.55), RM.jack, jl.length);
+    jl.forEach(function (p, i2) { jm.setMatrixAt(i2, m4.makeTranslation(p[0], jackH / 2, p[1])); pm.setMatrixAt(i2, m4.makeTranslation(p[0], 0.025, p[1])); });
+    ringG.add(jm); ringG.add(pm);
+
+    // 터널: 콘크리트 바닥 · 노란 통로선 · 바깥 벽(뒤쪽 절반만 높게, 앞쪽은 잘라 낸 단면) · 안쪽 낮은 벽
+    var fl = new THREE.Mesh(new THREE.CircleGeometry(12.5, 96), RM.concrete); fl.rotation.x = -PI / 2; fl.position.y = -0.012; ringG.add(fl);
+    var yl = new THREE.Mesh(new THREE.RingGeometry(8.3, 8.42, 160), RM.yellow); yl.rotation.x = -PI / 2; yl.position.y = 0.003; ringG.add(yl);
+    var wallH = 3.2, wr0 = 10.6, wr1 = 11.0;
+    var wallBack = ringSolid([[wr0, 0, true], [wr1, 0, true], [wr1, wallH, true], [wr0, wallH, true]], PI / 2, PI, RM.wall, 96);
+    var wallFront = ringSolid([[wr0, 0, true], [wr1, 0, true], [wr1, 0.35, true], [wr0, 0.35, true]], -PI / 2, PI, RM.wall, 96);
+    ringSolid([[1.45, 0, true], [1.8, 0, true], [1.8, 0.8, true], [1.45, 0.8, true]], 0, 0, RM.wall, 64);
+    wallBack.traverse(function (o) { o.userData.noShadow = true; });
+    // 케이블 트레이 · 냉각수관 · 천장 조명 (뒤쪽 벽)
+    [1.9, 2.5].forEach(function (h) {
+      ringSolid([[10.15, h, true], [10.6, h, true], [10.6, h + 0.05, true], [10.2, h + 0.05, true], [10.2, h + 0.14, true], [10.15, h + 0.14, true]], PI / 2 + 0.05, PI - 0.1, RM.tray, 96);
+    });
+    var pipeL = []; for (i = 0; i < 8; i++) { var pa = i / 8 * PI * 2; pipeL.push([10.42 + 0.07 * Math.cos(pa), 1.3 + 0.07 * Math.sin(pa), false]); }
+    ringSolid(pipeL, PI / 2 + 0.05, PI - 0.1, RM.band, 96);
+    var lamps = new THREE.InstancedMesh(new THREE.BoxGeometry(0.9, 0.08, 0.16), K.mat.glow(0xfff1d6, 2.6), 9);
+    for (i = 0; i < 9; i++) {
+      var la = PI / 2 + 0.2 + (PI - 0.4) * i / 8, lp = new THREE.Vector3(10.45 * Math.sin(la), wallH - 0.15, 10.45 * Math.cos(la));
+      lamps.setMatrixAt(i, m4.makeRotationY(la).setPosition(lp));
+    }
+    lamps.userData.noShadow = true; ringG.add(lamps);
+  })();
   [1 - TOL * EXAG, 1 + TOL * EXAG].forEach(function (f) {
-    var pts = []; for (var i = 0; i <= 160; i++) { var t = i / 160 * Math.PI * 2; pts.push(new THREE.Vector3(RD * f * Math.cos(t), RING_Y, RD * f * Math.sin(t))); }
-    ringG.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: 0xff7a6b, transparent: true, opacity: 0.55 })));
+    var pts = []; for (var i = 0; i <= 160; i++) { var t = i / 160 * Math.PI * 2; pts.push(new THREE.Vector3(RD * f * Math.cos(t), RING_Y + 0.015, RD * f * Math.sin(t))); }
+    ringG.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: new THREE.Color(0xff7a6b).multiplyScalar(1.4), transparent: true, opacity: 0.8 })));
   });
   (function () {
-    var pts = []; for (var i = 0; i <= 160; i++) { var t = i / 160 * Math.PI * 2; pts.push(new THREE.Vector3(RD * Math.cos(t), RING_Y, RD * Math.sin(t))); }
+    var pts = []; for (var i = 0; i <= 160; i++) { var t = i / 160 * Math.PI * 2; pts.push(new THREE.Vector3(RD * Math.cos(t), RING_Y + 0.015, RD * Math.sin(t))); }
     var l = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineDashedMaterial({ color: 0x5fd08a, dashSize: 0.3, gapSize: 0.2 }));
     l.computeLineDistances(); ringG.add(l);
-    var poleGeo = new THREE.BoxGeometry(0.85, 0.1, 1.0);
-    for (var k = 0; k < 16; k++) {
-      var t = (k + 0.5) / 16 * Math.PI * 2;
-      var mat = new THREE.MeshStandardMaterial({ color: 0x1f2b52, emissive: 0x3f6cff, emissiveIntensity: 0.1, metalness: 0.3, roughness: 0.6, transparent: true, opacity: 0.6 });
-      [-1, 1].forEach(function (s) {
-        var pole = new THREE.Mesh(poleGeo, mat);
-        pole.position.set(RD * Math.cos(t), RING_Y + s * 0.7, RD * Math.sin(t));
-        pole.rotation.y = -t;
-        ringG.add(pole);
-      });
-      ringParts.magnets.push(mat);
-    }
-    var bg = new THREE.SphereGeometry(0.13, 14, 10);
+    var bg = new THREE.SphereGeometry(0.1, 14, 10);
     for (var j = 0; j < 10; j++) {
       var bm = new THREE.Mesh(bg, new THREE.MeshBasicMaterial({ color: K.COLORS.proton, transparent: true, opacity: 1 }));
+      var gl = K.glowSprite(K.COLORS.proton, 0.6, 1.6); bm.add(gl);
       ringG.add(bm); ringParts.bunches.push(bm);
     }
   })();
-  var ringTrail = K.Trail(ringG, { max: 90, color: K.COLORS.proton, opacity: 0.8 });
-  var burst = new THREE.Mesh(new THREE.SphereGeometry(0.3, 16, 12), new THREE.MeshBasicMaterial({ color: 0xff7a6b, transparent: true, opacity: 0 }));
+  // 빛나는 빔(링 전체) + 반대 방향으로 도는 두 번째 빔(장식, 안쪽 빔관)
+  var beamMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(K.COLORS.proton).multiplyScalar(1.5), transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false });
+  var beamLine = new THREE.Mesh(new THREE.TorusGeometry(RD, 0.022, 6, 240), beamMat);
+  beamLine.rotation.x = PI / 2; beamLine.position.y = RING_Y; beamLine.userData.noShadow = true; ringG.add(beamLine);
+  var beam2Mat = beamMat.clone(); beam2Mat.opacity = 0.4;
+  var beamLine2 = new THREE.Mesh(new THREE.TorusGeometry(C2, 0.02, 6, 200), beam2Mat);
+  beamLine2.rotation.x = PI / 2; beamLine2.position.y = RING_Y; beamLine2.userData.noShadow = true; ringG.add(beamLine2);
+  var bunches2 = [];
+  for (var b2 = 0; b2 < 8; b2++) { var s2 = K.glowSprite(K.COLORS.proton, 0.5, 0.9); ringG.add(s2); bunches2.push(s2); }
+  var ringTrail = K.Trail(ringG, { max: 90, color: K.COLORS.proton, opacity: 0.8, fade: true });
+  var burst = K.glowSprite(0xff7a6b, 1, 2.6); burst.material.opacity = 0;
   ringG.add(burst);
+  var lossLight = new THREE.PointLight(0xff7a6b, 0, 5, 2); lossLight.position.y = RING_Y + 0.5; ringG.add(lossLight);
   var ringLabel = K.label("LHC", { height: 0.6 }); ringLabel.position.set(0, RING_Y + 1.6, 0); ringG.add(ringLabel);
 
   var RS = { phase: "inject", u: 0, p: 0, B: 0, dev: 0, ang: 0, lossT: 0, lossP: NaN, trace: [], lossAng: 0, devShow: 0, lastResult: null };
@@ -614,7 +845,7 @@
       b.position.set(rd * Math.cos(t), RING_Y, rd * Math.sin(t));
     });
     var lead = ringParts.bunches[0].position;
-    if (RS.phase !== "lost") ringTrail.push(lead.clone());
+    if (RS.phase !== "lost") ringTrail.push(lead);
     else if (!RS.burstSet) { RS.burstSet = true; var bf = 1 + (RS.dev >= 0 ? 1 : -1) * TOL * EXAG; burst.position.set(RD * bf * Math.cos(RS.ang), RING_Y, RD * bf * Math.sin(RS.ang)); }
     var Bmax = RINGS[ringSel.get()].p1 / (0.299792458 * R.R);
     var bri = Math.min(1.2, RS.B / Bmax);
@@ -677,6 +908,8 @@
   function setMode(m) {
     mode = m;
     labG.visible = m === "lab"; ringG.visible = m === "ring";
+    if (sim.grid) sim.grid.visible = m === "ring";        // 링 모드 격자(1칸 = R/RD m), 실험실은 측정판 격자
+    if (sim.floor) sim.floor.visible = m === "lab";
     labSecs.forEach(function (s) { s.hidden = m !== "lab"; });
     ringSecs.forEach(function (s) { s.hidden = m !== "ring"; });
     if (m === "lab") { var lc = camFor(LAB_CAM); sim.setView(lc[0], lc[1]); launch(); drawLabGraph(); }
@@ -685,6 +918,59 @@
 
   sim.onFrame(function (dt, t, real) {
     if (mode === "lab") labFrame(dt, real); else ringFrame(dt, real);
+  });
+  /* ---------------- 실사 연출 (겉모습만: 물리·측정과 무관) ---------------- */
+  if (sim.floor) { sim.floor.position.y = LAB_FLOOR; sim.floor.scale.setScalar(1.5); }
+  var fxBursts = [], lastL = null, lastIn = true, lastBurstSet = false, upperOp = 1, lossGlow = 0;
+  var _cv = new THREE.Vector3();
+  function smooth(a, b, x) { var u = Math.min(1, Math.max(0, (x - a) / (b - a))); return u * u * (3 - 2 * u); }
+  sim.onFrame(function (dt, t, real) {
+    for (var i = fxBursts.length - 1; i >= 0; i--) { fxBursts[i].update(real); if (fxBursts[i].dead) fxBursts.splice(i, 1); }
+    var now = performance.now() / 1000;
+    if (mode === "lab") {
+      // 위에서 내려다볼수록 위쪽 극편·코일·요크가 투명해져 궤적·격자가 가려지지 않음
+      _cv.copy(sim.camera.position).sub(sim.controls.target);
+      var el = _cv.y / Math.max(1e-6, _cv.length());
+      upperOp = K.damp(upperOp, 1 - smooth(0.58, 0.86, el), 9, real);
+      var tr = upperOp < 0.985;
+      upperMats.forEach(function (m) {
+        if (m.transparent !== tr) { m.transparent = tr; m.needsUpdate = true; }
+        m.opacity = tr ? upperOp : 1; m.depthWrite = upperOp > 0.6; m.visible = upperOp > 0.03;
+      });
+      // 자기장선을 따라 흐르는 빛 점
+      var dir = L ? L.P.dir : 1;
+      for (var f = 0; f < flowN; f++) { var u = (flowPh[f] + now * 0.12) % 1; flowPos[f * 3 + 1] = dir > 0 ? 0.25 + u * 7.4 : 7.65 - u * 7.4; }
+      flowGeo.attributes.position.needsUpdate = true;
+      flowPts.material.opacity = 0.6 + 0.2 * Math.sin(now * 2.0);
+      var pz = 1 + 0.1 * Math.sin(now * 8); dotGlow.scale.set(1.1 * pz, 1.1 * pz, 1);
+      muzzle.material.opacity = 0.75 + 0.25 * Math.sin(now * 6);
+      // 자기장 영역(유리 체임버)을 벗어나는 순간 불꽃
+      if (L !== lastL) { lastL = L; lastIn = true; }
+      else if (L && lastIn && !L.inField) {
+        lastIn = false;
+        fxBursts.push(K.burst(sim.scene, dot.position, { color: L.P.color, count: 40, speed: 1.6, life: 0.7, size: 0.12 }));
+      }
+    } else {
+      // 빛나는 빔 고리: 묶음 반지름·밝기를 따라감
+      var b0 = ringParts.bunches[0];
+      var k = Math.sqrt(b0.position.x * b0.position.x + b0.position.z * b0.position.z) / RD;
+      beamLine.scale.set(k, k, 1); beamLine2.scale.set(k, k, 1);
+      var op = b0.visible ? b0.material.opacity : 0;
+      beamMat.opacity = 0.85 * op; beam2Mat.opacity = 0.4 * op;
+      ringParts.bunches.forEach(function (b) { var g = b.children[0]; g.material.color.copy(b.material.color).multiplyScalar(1.6); g.material.opacity = b.material.opacity; });
+      for (var j = 0; j < bunches2.length; j++) {
+        var a = -RS.ang + j / bunches2.length * PI * 2 + 0.3, r2 = C2 * k;
+        bunches2[j].position.set(r2 * Math.cos(a), RING_Y, r2 * Math.sin(a)); bunches2[j].material.opacity = op;
+      }
+      // 빔 손실: 불꽃 + 붉은 섬광
+      var lostNow = RS.phase === "lost" && !!RS.burstSet;
+      if (lostNow && !lastBurstSet) {
+        fxBursts.push(K.burst(sim.scene, burst.position, { color: 0xff7a6b, count: 90, speed: 2.4, life: 1.0, size: 0.16 }));
+        lossLight.position.set(burst.position.x, RING_Y + 0.6, burst.position.z); lossGlow = 1;
+      }
+      lastBurstSet = lostNow;
+      lossGlow = Math.max(0, lossGlow - real * 1.2); lossLight.intensity = 6 * lossGlow;
+    }
   });
 
   setMode("lab");

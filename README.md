@@ -8,6 +8,9 @@
 - 웹으로 보기(GitHub Pages를 켠 경우): `https://hkroh99-code.github.io/nono99/`
 - 내려받아 보기: 저장소를 ZIP으로 내려받아 압축을 풀고 `index.html`을 브라우저로 엽니다. 인터넷 없이도 동작합니다.
 
+### 3D 모의실험 화질(v1.2 실사 3D)
+모의실험은 금속·유리 재질, 그림자, 빛나는 입자 궤적이 들어간 실사풍 3D입니다. 화면 오른쪽 위 **화질** 버튼으로 고화질·보통·절약을 고르고, 느린 컴퓨터에서는 자동으로 화질이 낮아집니다. 오래된 교실 PC나 태블릿은 ‘절약’을 권합니다.
+
 ### GitHub Pages 켜는 법
 1. 저장소 → **Settings** → **Pages**
 2. **Source**: `Deploy from a branch`, **Branch**: `main` / `/(root)` → **Save**
@@ -44,7 +47,7 @@ make/kNN.html         출력·만들기 키트 (make/pdf/ 인쇄용 PDF)
 upgrade/              업그레이드 모듈 U1~U6
 notebooks/            Google Colab용 Python 노트북
 data/                 실제 CMS 오픈데이터 (CSV + 오프라인용 JS 사본)
-assets/               공통 스타일, 3D 도구(sim-kit.js), three.js r147
+assets/               공통 스타일, 3D 도구(sim-kit.js: 실사 렌더링·재질·효과), three.js r147(+후처리 examples)
 templates/            새 주제를 만들 때 복사할 틀
 docs/curriculum-spec.md  교육과정 설계서(자료를 고치거나 추가할 때 기준)
 ```
