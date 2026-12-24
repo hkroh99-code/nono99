@@ -22,7 +22,8 @@
      create 옵션 추가: sceneSize(그림자 범위), floor:false, shadows:false, bloom(번짐 세기), envIntensity, intro:false, flatBackground
      sim.flyTo(pos, target, 초) — 부드러운 카메라 이동 / sim.setView 는 버튼에서 부르면 자동으로 부드럽게 이동
      sim.keyLight / rimLight / hemiLight / floor / grid / setQuality('high'|'medium'|'low') / setExposure / setBloom
-     물체에 userData.noShadow = true 를 주면 그림자를 만들지 않음
+     물체에 userData.noShadow = true 를 주면 그림자를 만들지도 받지도 않음, noCastShadow = true 면 받기만 함
+     grid 옵션 추가: color1, color2(격자선 색), opacity(기본 0.55)
      SimKit.mat.*, glowSprite, GlowTube, burst, ease, lerp, damp — 아래 '실사 재질·효과 도우미' 참고 */
 (function () {
   "use strict";
@@ -222,8 +223,8 @@
     if (opts.grid !== false) {
       var g = opts.grid || {};
       var gs = g.size || 20;
-      grid = new THREE.GridHelper(gs, g.divisions || 20, 0x3a4878, 0x1c2440);
-      grid.material.transparent = true; grid.material.opacity = 0.55; grid.material.depthWrite = false;
+      grid = new THREE.GridHelper(gs, g.divisions || 20, g.color1 !== undefined ? g.color1 : 0x3a4878, g.color2 !== undefined ? g.color2 : 0x1c2440);
+      grid.material.transparent = true; grid.material.opacity = g.opacity !== undefined ? g.opacity : 0.55; grid.material.depthWrite = false;
       grid.position.y = (g.y || 0) + 0.002;
       scene.add(grid);
       if (opts.floor !== false) {
@@ -334,7 +335,7 @@
           if (m.envMapIntensity === 1) m.envMapIntensity = envIntensity;
         }
         if (o.isMesh && !o.userData.simkitFloor && m.isMeshStandardMaterial && opts.shadows !== false) {
-          if ((!m.transparent || m.opacity > 0.9) && m.side !== THREE.BackSide) { if (o.castShadow === false && !o.userData.noShadow) o.castShadow = true; }
+          if ((!m.transparent || m.opacity > 0.9) && m.side !== THREE.BackSide) { if (o.castShadow === false && !o.userData.noShadow && !o.userData.noCastShadow) o.castShadow = true; }
           if (!o.userData.noShadow) o.receiveShadow = true;
         }
       });
