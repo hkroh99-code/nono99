@@ -21,6 +21,7 @@
    v1.2 실사 렌더링 (assets/vendor/three/examples/postfx.js 를 sim-kit.js 앞에 불러올 것)
      create 옵션 추가: sceneSize(그림자 범위), floor:false, shadows:false, bloom(번짐 세기), envIntensity, intro:false, flatBackground
      sim.flyTo(pos, target, 초) — 부드러운 카메라 이동 / sim.setView 는 버튼에서 부르면 자동으로 부드럽게 이동
+     sim.stats() → {triangles, calls, quality} 한 프레임(그림자·후처리 포함) 합계
      sim.keyLight / rimLight / hemiLight / floor / grid / setQuality('high'|'medium'|'low') / setExposure / setBloom
      물체에 userData.noShadow = true 를 주면 그림자를 만들지도 받지도 않음, noCastShadow = true 면 받기만 함
      grid 옵션 추가: color1, color2(격자선 색), opacity(기본 0.55)
@@ -370,6 +371,9 @@
     }
     controls.addEventListener("start", function () { fly = null; });
 
+    renderer.info.autoReset = false;
+    var stats = { triangles: 0, calls: 0 };
+    sim.stats = function () { return { triangles: stats.triangles, calls: stats.calls, quality: quality }; };
     var last = performance.now(), frameNo = 0;
     var perf = { acc: 0, n: 0, slow: 0, since: 0 };
     function loop(now) {
@@ -390,9 +394,11 @@
       }
       controls.update();
       if (frameNo++ % 30 === 0) sweep();
+      renderer.info.reset();
       if (composer) {
         finalPass.uniforms.time.value = (now / 1000) % 100;
         composer.render(real);
+        stats.triangles = renderer.info.render.triangles; stats.calls = renderer.info.render.calls;
         /* 글자(라벨)는 번짐 없이 선명하게 마지막에 덧그림 */
         var bg = scene.background, fog = scene.fog;
         scene.background = null; scene.fog = null;
@@ -403,6 +409,7 @@
         scene.background = bg; scene.fog = fog;
       } else {
         renderer.render(scene, camera);
+        stats.triangles = renderer.info.render.triangles; stats.calls = renderer.info.render.calls;
       }
       /* 느린 컴퓨터 자동 감지: 4초 평균 20fps 미만이면 한 단계 낮춤 (직접 고른 경우 제외) */
       if (!userQ && quality !== "low" && document.visibilityState === "visible") {
