@@ -105,10 +105,12 @@
 
   /* ---------- 장면 ---------- */
   var stage = document.getElementById("stage");
-  var sim = K.create({ stage: stage, cameraPos: [3, 21, 18], target: [0, 0, 1], grid: { size: 30, divisions: 30 } });
+  var sim = K.create({ stage: stage, cameraPos: [3, 21, 18], target: [0, 0, 1], grid: { size: 30, divisions: 30 }, floor: false, sceneSize: 36, background: 0x070b14 });
   sim.controls.maxDistance = 90; sim.controls.minDistance = 2;
   var scene = sim.scene;
   var panel = document.getElementById("panel");
+  sim.grid.material.opacity = 0.42;
+  sim.keyLight.intensity = 1.05;
 
   function glowTexture() {
     var cv = document.createElement("canvas"); cv.width = cv.height = 64;
@@ -118,83 +120,253 @@
     return new THREE.CanvasTexture(cv);
   }
   var GLOW = glowTexture();
+  var gaugeLed = null, srcGlow = null, shell = null;
+  function glowCol(c, k) { return new THREE.Color(c).multiplyScalar(k); }
 
-  // 러더퍼드 모형 장면: 원자핵 1개(실제 크기 축척)
+  /* ---------- 실험 장치: 진공 체임버 · 납 차폐 선원 · 금박 · 회전 형광 스크린과 현미경 ----------
+     (장치 모양은 실사풍 장식. 측정 기준인 격자·각도 고리·궤적은 그대로 위에 보임) */
+  var Y0 = -15.5, R_CH = 19.6, WALL_T = 0.45, Y1 = 2.2;
+  var app = new THREE.Group(); scene.add(app);
+  // 실험대(무광 도장 상판)
+  var table = new THREE.Mesh(new THREE.BoxGeometry(66, 1.6, 52), K.mat.paint(0x1a1f29, { roughness: 0.78 }));
+  table.position.y = Y0 - 1.6; app.add(table);
+  // 체임버 바닥판(스테인리스 플랜지) + 볼트
+  var base = new THREE.Mesh(new THREE.CylinderGeometry(R_CH + 1.0, R_CH + 1.05, 0.8, 128), K.mat.steel({ color: 0x9ea4ad, roughness: 0.42 }));
+  base.position.y = Y0 - 0.4; app.add(base);
+  var floorIn = new THREE.Mesh(new THREE.CircleGeometry(R_CH, 96), K.mat.iron({ color: 0x2c3139 }));
+  floorIn.rotation.x = -Math.PI / 2; floorIn.position.y = Y0 + 0.01; app.add(floorIn);
+  (function () {
+    var n = 48, bolts = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.24, 0.24, 0.26, 6), K.mat.steel({ color: 0xcfd4dc, roughness: 0.22 }), n);
+    var m4 = new THREE.Matrix4();
+    for (var i = 0; i < n; i++) { var a = i / n * Math.PI * 2; m4.makeTranslation(Math.cos(a) * (R_CH + 0.62), Y0 + 0.13, Math.sin(a) * (R_CH + 0.62)); bolts.setMatrixAt(i, m4); }
+    bolts.userData.noShadow = true; app.add(bolts);
+  })();
+  // 체임버 벽: 카메라 쪽은 잘라 낸 단면(cutaway). 벽의 틈이 늘 카메라를 향하도록 돌림
+  var wall = new THREE.Group(); app.add(wall);
+  (function () {
+    var GAP = 150 * Math.PI / 180, H = Y1 - Y0, ts = GAP / 2, tl = Math.PI * 2 - GAP;
+    var outM = K.mat.steel({ roughness: 0.34 }), inM = K.mat.steel({ color: 0x9aa1ab, roughness: 0.46 }), cutM = K.mat.steel({ color: 0xd6dbe2, roughness: 0.2 });
+    inM.side = THREE.BackSide; cutM.side = THREE.DoubleSide;
+    var wOut = new THREE.Mesh(new THREE.CylinderGeometry(R_CH + WALL_T, R_CH + WALL_T, H, 120, 1, true, ts, tl), outM);
+    var wIn = new THREE.Mesh(new THREE.CylinderGeometry(R_CH, R_CH, H, 120, 1, true, ts, tl), inM);
+    wOut.position.y = wIn.position.y = Y0 + H / 2;
+    var rim = new THREE.Mesh(new THREE.RingGeometry(R_CH - 0.25, R_CH + WALL_T + 0.35, 120, 1, ts - Math.PI / 2, tl), cutM);
+    rim.rotation.x = -Math.PI / 2; rim.position.y = Y1;
+    [wOut, wIn, rim].forEach(function (m) { m.userData.noShadow = true; wall.add(m); });
+    [ts, -ts].forEach(function (th) {
+      var e = new THREE.Mesh(new THREE.PlaneGeometry(WALL_T + 0.6, H), cutM);
+      e.position.set(Math.sin(th) * (R_CH + WALL_T / 2 + 0.05), Y0 + H / 2, Math.cos(th) * (R_CH + WALL_T / 2 + 0.05));
+      e.rotation.y = th - Math.PI / 2; e.userData.noShadow = true; wall.add(e);
+    });
+    // 벽 안쪽 보강 띠(용접선 느낌)
+    var band = new THREE.Mesh(new THREE.CylinderGeometry(R_CH - 0.02, R_CH - 0.02, 0.35, 120, 1, true, ts, tl), K.mat.steel({ color: 0x7d848e, roughness: 0.55 }));
+    band.material.side = THREE.BackSide; band.position.y = Y0 + 4.5; band.userData.noShadow = true; wall.add(band);
+  })();
+  // 진공 배기구(바닥판 안쪽) + 밖의 배기관과 진공계
+  (function () {
+    var px = -12.5, pz = -11.5;
+    var port = new THREE.Mesh(new THREE.CircleGeometry(1.5, 48), K.mat.iron({ color: 0x23272e }));
+    port.rotation.x = -Math.PI / 2; port.position.set(px, Y0 + 0.02, pz); app.add(port);
+    var fl = new THREE.Mesh(new THREE.TorusGeometry(1.6, 0.16, 10, 48), K.mat.steel({ roughness: 0.25 }));
+    fl.rotation.x = Math.PI / 2; fl.position.set(px, Y0 + 0.08, pz); app.add(fl);
+    var grill = new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.06, 0.12), K.mat.steel()); grill.position.set(px, Y0 + 0.08, pz); app.add(grill);
+    var g2 = grill.clone(); g2.rotation.y = Math.PI / 2; app.add(g2);
+    // 밖: 배기관(수평) → 수직관 → 진공계
+    var a = Math.atan2(pz, px), ex = Math.cos(a), ez = Math.sin(a);
+    var pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.55, 6, 24), K.mat.steel({ roughness: 0.28 }));
+    pipe.rotation.z = Math.PI / 2; pipe.rotation.y = -a; pipe.position.set(ex * (R_CH + 3.6), Y0 - 0.4, ez * (R_CH + 3.6)); app.add(pipe);
+    var kf = new THREE.Mesh(new THREE.CylinderGeometry(0.85, 0.85, 0.3, 24), K.mat.steel({ color: 0xdfe3e8, roughness: 0.18 }));
+    kf.rotation.z = Math.PI / 2; kf.rotation.y = -a; kf.position.set(ex * (R_CH + 1.4), Y0 - 0.4, ez * (R_CH + 1.4)); app.add(kf);
+    var up = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.5, 4.2, 24), K.mat.steel({ roughness: 0.28 }));
+    up.position.set(ex * (R_CH + 6.6), Y0 + 1.7, ez * (R_CH + 6.6)); app.add(up);
+    var gauge = new THREE.Mesh(new THREE.BoxGeometry(2.2, 1.5, 1.2), K.mat.paint(0x2b3240, { roughness: 0.4 }));
+    gauge.position.set(ex * (R_CH + 6.6), Y0 + 4.4, ez * (R_CH + 6.6)); gauge.rotation.y = -a + Math.PI / 2; app.add(gauge);
+    var disp = new THREE.Mesh(new THREE.PlaneGeometry(1.5, 0.5), K.mat.glow(0x4dff9a, 1.6));
+    disp.position.set(0, 0.15, 0.61); gauge.add(disp);
+    gaugeLed = new THREE.Mesh(new THREE.SphereGeometry(0.09, 10, 8), K.mat.glow(0xff5a4a, 3));
+    gaugeLed.position.set(0.75, -0.42, 0.62); gauge.add(gaugeLed);
+  })();
+
+  // 알파 선원: 납 차폐 상자 + 강철 조준관(콜리메이터) + 방사능 표지
+  var srcGroup = new THREE.Group(); scene.add(srcGroup);
+  var src = new THREE.Mesh(new THREE.BoxGeometry(1.7, 1.4, 1.4), K.mat.iron({ color: 0x5d636b }));
+  src.position.set(-17.0, 0, 0); srcGroup.add(src);
+  (function () {
+    var nose = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.34, 0.85, 28), K.mat.steel({ roughness: 0.22 }));
+    nose.rotation.z = Math.PI / 2; nose.position.set(-15.85, 0, 0); srcGroup.add(nose);
+    var hole = new THREE.Mesh(new THREE.CircleGeometry(0.13, 20), new THREE.MeshBasicMaterial({ color: 0x07080a }));
+    hole.rotation.y = Math.PI / 2; hole.position.set(-15.42, 0, 0); srcGroup.add(hole);
+    srcGlow = K.glowSprite(COL.alpha, 0.9, 1.6); srcGlow.position.set(-15.38, 0, 0); srcGroup.add(srcGlow);
+    // 방사능 표지(노랑 바탕 삼엽 무늬)
+    var cv = document.createElement("canvas"); cv.width = cv.height = 128; var g = cv.getContext("2d");
+    g.fillStyle = "#f2c21b"; g.fillRect(0, 0, 128, 128); g.fillStyle = "#141414";
+    for (var k = 0; k < 3; k++) { var a0 = -Math.PI / 2 + k * Math.PI * 2 / 3 - Math.PI / 6; g.beginPath(); g.moveTo(64, 64); g.arc(64, 64, 50, a0, a0 + Math.PI / 3); g.closePath(); g.fill(); }
+    g.fillStyle = "#f2c21b"; g.beginPath(); g.arc(64, 64, 15, 0, Math.PI * 2); g.fill();
+    g.fillStyle = "#141414"; g.beginPath(); g.arc(64, 64, 10, 0, Math.PI * 2); g.fill();
+    var tx = new THREE.CanvasTexture(cv); tx.encoding = THREE.sRGBEncoding;
+    var stk = new THREE.Mesh(new THREE.PlaneGeometry(0.9, 0.9), new THREE.MeshStandardMaterial({ map: tx, roughness: 0.5 }));
+    stk.rotation.x = -Math.PI / 2; stk.position.set(-17.0, 0.712, 0); srcGroup.add(stk);
+    var stand = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, -0.7 - Y0, 16), K.mat.steel());
+    stand.position.set(-17.0, (Y0 - 0.7) / 2, 0); srcGroup.add(stand);
+    var foot = new THREE.Mesh(new THREE.CylinderGeometry(0.9, 1.0, 0.3, 28), K.mat.steel({ roughness: 0.3 }));
+    foot.position.set(-17.0, Y0 + 0.15, 0); srcGroup.add(foot);
+  })();
+  var srcLabel = K.label("알파 선원", { height: 0.6 }); srcLabel.position.set(-17.0, 1.6, 0); scene.add(srcLabel);
+  (function () {
+    var g = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(-15.8, 0, 0), new THREE.Vector3(15.5, 0, 0)]);
+    var l = new THREE.Line(g, new THREE.LineDashedMaterial({ color: 0x8890b0, dashSize: 0.4, gapSize: 0.3, transparent: true, opacity: 0.5 }));
+    l.computeLineDistances(); scene.add(l);
+  })();
+
+  // 러더퍼드 모형 장면: 원자핵 1개(실제 크기 축척) — 양성자·중성자 알갱이로 표현
   var rGroup = new THREE.Group(); scene.add(rGroup);
-  var nucMesh = new THREE.Mesh(new THREE.SphereGeometry(1, 32, 16), new THREE.MeshPhongMaterial({ color: COL.proton, emissive: 0x4a1010, shininess: 60 }));
-  rGroup.add(nucMesh);
-  var halo = new THREE.Sprite(new THREE.SpriteMaterial({ map: GLOW, color: COL.proton, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
+  var nucMesh = new THREE.Group(); rGroup.add(nucMesh);
+  var NUC_MAX = 240, nucGeo = new THREE.SphereGeometry(1, 14, 10);
+  var nucInst = new THREE.InstancedMesh(nucGeo, new THREE.MeshPhysicalMaterial({ color: 0xffffff, roughness: 0.34, metalness: 0.0, clearcoat: 0.6, clearcoatRoughness: 0.25, emissive: 0x2a0707 }), NUC_MAX);
+  nucInst.userData.noShadow = true; nucMesh.add(nucInst);
+  var nucBuiltA = 0;
+  function buildNucleus(Z) {
+    var A = Math.min(NUC_MAX, massNum(Z));
+    if (A === nucBuiltA) return;
+    nucBuiltA = A;
+    var rn = 0.71 / Math.cbrt(A), m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(rn, rn, rn), p = new THREE.Vector3();
+    var cP = new THREE.Color(COL.proton), cN = new THREE.Color(COL.neutron), gold = Math.PI * (3 - Math.sqrt(5)), np = 0;
+    for (var i = 0; i < A; i++) {
+      var rr = (1 - rn * 0.9) * Math.cbrt((i + 0.5) / A), y = 1 - 2 * ((i * 0.618034) % 1), s = Math.sqrt(Math.max(0, 1 - y * y)), th = gold * i;
+      p.set(Math.cos(th) * s * rr, y * rr, Math.sin(th) * s * rr);
+      m4.compose(p, q, sc); nucInst.setMatrixAt(i, m4);
+      var isP = np < Z && (i * Z) % A < Z; if (isP) np++;
+      nucInst.setColorAt(i, isP ? cP : cN);
+    }
+    nucInst.count = A; nucInst.instanceMatrix.needsUpdate = true; if (nucInst.instanceColor) nucInst.instanceColor.needsUpdate = true;
+  }
+  var halo = new THREE.Sprite(new THREE.SpriteMaterial({ map: GLOW, color: glowCol(COL.proton, 1.4), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
   halo.scale.set(1.8, 1.8, 1); rGroup.add(halo);
   var nucLabel = null;
   function setNucLabel() {
     if (nucLabel) { rGroup.remove(nucLabel); nucLabel.material.map.dispose(); nucLabel.material.dispose(); }
     nucLabel = K.label(elemName(state.Z) + " 원자핵 +" + state.Z + "e\n반지름 약 " + K.fmt(nucR(state.Z), 2) + " fm", { height: 0.9, size: 40 });
     nucLabel.position.set(0, 1.9, -0.4); rGroup.add(nucLabel);
+    buildNucleus(state.Z);
   }
-  var dSphere = new THREE.Mesh(new THREE.SphereGeometry(1, 36, 18), new THREE.MeshBasicMaterial({ color: COL.field, wireframe: true, transparent: true, opacity: 0.16 }));
+  var dSphere = new THREE.Mesh(new THREE.SphereGeometry(1, 36, 18), new THREE.MeshBasicMaterial({ color: glowCol(COL.field, 1.2), wireframe: true, transparent: true, opacity: 0.16, depthWrite: false }));
   rGroup.add(dSphere);
+  // 금박(얇게 펴서 고리에 끼운 금) — 빔은 금박을 뚫고 지나가며, 가운데 원자핵은 '확대해 본' 금 원자 하나
+  (function () {
+    var foil = new THREE.Group(); rGroup.add(foil);
+    var leafM = new THREE.MeshPhysicalMaterial({ color: 0xffcf5a, metalness: 1, roughness: 0.16, clearcoat: 0.4, transparent: true, opacity: 0.17, side: THREE.DoubleSide, depthWrite: false });
+    leafM.envMapIntensity = 1.8;
+    var leaf = new THREE.Mesh(new THREE.CircleGeometry(4.25, 96), leafM); leaf.rotation.y = Math.PI / 2; foil.add(leaf);
+    var holder = new THREE.Mesh(new THREE.TorusGeometry(4.35, 0.15, 14, 120), K.mat.steel({ color: 0xd2d7de, roughness: 0.2 }));
+    holder.rotation.y = Math.PI / 2; foil.add(holder);
+    var holder2 = new THREE.Mesh(new THREE.TorusGeometry(4.35, 0.07, 10, 120), K.mat.gold({ roughness: 0.3 }));
+    holder2.rotation.y = Math.PI / 2; holder2.position.x = 0.13; foil.add(holder2);
+    var sg = new THREE.CylinderGeometry(0.12, 0.12, 0.45, 12), sm = K.mat.steel({ color: 0xe0e4ea, roughness: 0.18 });
+    for (var k = 0; k < 6; k++) { var a = k / 6 * Math.PI * 2 + 0.3, sc = new THREE.Mesh(sg, sm); sc.rotation.z = Math.PI / 2; sc.position.set(0, Math.cos(a) * 4.35, Math.sin(a) * 4.35); foil.add(sc); }
+    var post = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.2, -4.5 - (Y0 + 0.5), 16), K.mat.steel());
+    post.position.set(0, (-4.5 + Y0 + 0.5) / 2, 0); foil.add(post);
+    var clamp = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.45, 0.6), K.mat.steel({ roughness: 0.28 })); clamp.position.set(0, -4.45, 0); foil.add(clamp);
+  })();
 
   // 톰슨 모형 장면: 양전하가 퍼진 공 + 박힌 전자
   var tGroup = new THREE.Group(); tGroup.visible = false; scene.add(tGroup);
-  tGroup.add(new THREE.Mesh(new THREE.SphereGeometry(11, 48, 24), new THREE.MeshPhongMaterial({ color: 0xff8a8a, transparent: true, opacity: 0.13, depthWrite: false })));
-  tGroup.add(new THREE.Mesh(new THREE.SphereGeometry(11, 24, 12), new THREE.MeshBasicMaterial({ color: COL.proton, wireframe: true, transparent: true, opacity: 0.12 })));
   (function () {
-    var n = 79, pos = new Float32Array(n * 3);
+    var jelly = new THREE.MeshPhysicalMaterial({ color: 0xff8a8a, emissive: 0x1e0606, roughness: 0.3, clearcoat: 0.8, clearcoatRoughness: 0.2, transparent: true, opacity: 0.1, depthWrite: false });
+    tGroup.add(new THREE.Mesh(new THREE.SphereGeometry(11, 64, 32), jelly));
+    var inner = new THREE.MeshBasicMaterial({ color: 0xff7070, transparent: true, opacity: 0.05, side: THREE.BackSide, depthWrite: false });
+    tGroup.add(new THREE.Mesh(new THREE.SphereGeometry(10.95, 48, 24), inner));
+    tGroup.add(new THREE.Mesh(new THREE.SphereGeometry(11, 24, 12), new THREE.MeshBasicMaterial({ color: COL.proton, wireframe: true, transparent: true, opacity: 0.06, depthWrite: false })));
+    var haze = K.glowSprite(0xff6b6b, 20, 0.16); tGroup.add(haze);
+    var n = 79, m4 = new THREE.Matrix4();
+    var el = new THREE.InstancedMesh(new THREE.SphereGeometry(0.2, 12, 8), new THREE.MeshStandardMaterial({ color: COL.electron, emissive: COL.electron, emissiveIntensity: 0.35, roughness: 0.3, metalness: 0.1 }), n);
     for (var i = 0; i < n; i++) {
       var u = Math.random() * 2 - 1, ph = Math.random() * Math.PI * 2, rr = 10.5 * Math.cbrt(Math.random()), s = Math.sqrt(1 - u * u);
-      pos[3 * i] = rr * s * Math.cos(ph); pos[3 * i + 1] = rr * u; pos[3 * i + 2] = rr * s * Math.sin(ph);
+      m4.makeTranslation(rr * s * Math.cos(ph), rr * u, rr * s * Math.sin(ph)); el.setMatrixAt(i, m4);
     }
-    var g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
-    tGroup.add(new THREE.Points(g, new THREE.PointsMaterial({ color: COL.electron, size: 0.32 })));
+    el.userData.noShadow = true; tGroup.add(el);
   })();
   var tLabel = K.label("톰슨 원자(푸딩 모형)\n+79e가 원자 전체에 퍼져 있음", { height: 1.1, size: 40 });
   tLabel.position.set(0, 12.6, 0); tGroup.add(tLabel);
 
   // 검출 스크린(원형 고리 + 구면)과 각도 눈금
-  var ring = new THREE.Mesh(new THREE.TorusGeometry(R_DET, 0.06, 8, 180), new THREE.MeshBasicMaterial({ color: COL.ok, transparent: true, opacity: 0.65 }));
-  ring.rotation.x = Math.PI / 2; scene.add(ring);
-  var shell = new THREE.Mesh(new THREE.SphereGeometry(R_DET, 36, 18), new THREE.MeshBasicMaterial({ color: COL.detector, wireframe: true, transparent: true, opacity: 0.13 }));
-  scene.add(shell);
+  var ring = new THREE.Mesh(new THREE.TorusGeometry(R_DET, 0.06, 8, 180), K.mat.glow(COL.ok, 1.35, { transparent: true, opacity: 0.8 }));
+  ring.rotation.x = Math.PI / 2; ring.userData.noShadow = true; scene.add(ring);
+  (function () { // 구면 검출 영역: 위도·경도선(15°)
+    var v = [], R = R_DET, i, j, a, b, N = 72;
+    for (i = -75; i <= 75; i += 15) { var y = R * Math.sin(i * Math.PI / 180), rr = R * Math.cos(i * Math.PI / 180);
+      for (j = 0; j < N; j++) { a = j / N * Math.PI * 2; b = (j + 1) / N * Math.PI * 2; v.push(rr * Math.cos(a), y, rr * Math.sin(a), rr * Math.cos(b), y, rr * Math.sin(b)); } }
+    for (i = 0; i < 180; i += 15) { var ph = i * Math.PI / 180;
+      for (j = 0; j < N / 2; j++) { a = -Math.PI / 2 + j / (N / 2) * Math.PI; b = -Math.PI / 2 + (j + 1) / (N / 2) * Math.PI;
+        v.push(R * Math.cos(a) * Math.cos(ph), R * Math.sin(a), R * Math.cos(a) * Math.sin(ph), R * Math.cos(b) * Math.cos(ph), R * Math.sin(b), R * Math.cos(b) * Math.sin(ph)); } }
+    var g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.Float32BufferAttribute(v, 3));
+    shell = new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: glowCol(0x4a6cc0, 1), transparent: true, opacity: 0.2, depthWrite: false, blending: THREE.AdditiveBlending }));
+    scene.add(shell);
+  })();
   [0, 30, 60, 90, 120, 150, 180].forEach(function (deg) {
     var th = deg * Math.PI / 180, lb = K.label(deg + "°", { height: 0.6, color: "#bfe8cf" });
     lb.position.set(Math.cos(th) * (R_DET + 1.1), 0.3, Math.sin(th) * (R_DET + 1.1)); scene.add(lb);
-    var tick = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, 0.6), new THREE.MeshBasicMaterial({ color: COL.ok }));
+    var tick = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, 0.6), K.mat.glow(COL.ok, 1.8));
     tick.position.set(Math.cos(th) * R_DET, 0, Math.sin(th) * R_DET); tick.lookAt(0, 0, 0); scene.add(tick);
   });
   var detLabel = K.label("검출 스크린(황화아연)", { height: 0.6, color: "#bfe8cf" });
   detLabel.position.set(0, 0.4, -R_DET - 1.2); scene.add(detLabel);
 
-  // 알파 선원과 빔 축
-  var src = new THREE.Mesh(new THREE.BoxGeometry(1.6, 1.1, 1.1), new THREE.MeshPhongMaterial({ color: 0x3a4670, emissive: 0x111a33 }));
-  src.position.set(-16.6, 0, 0); scene.add(src);
-  var srcLabel = K.label("알파 선원", { height: 0.6 }); srcLabel.position.set(-16.6, 1.3, 0); scene.add(srcLabel);
+  // 회전하는 황화아연(ZnS) 형광 스크린 + 현미경: 마지막 1개 발사의 섬광 위치로 돌아감
+  var scope = new THREE.Group(); app.add(scope);
+  var scopeAng = 30, scopeTarget = 30, screenPulse = 0, screenMat;
   (function () {
-    var g = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(-15.8, 0, 0), new THREE.Vector3(15.5, 0, 0)]);
-    var l = new THREE.Line(g, new THREE.LineDashedMaterial({ color: 0x7880a0, dashSize: 0.4, gapSize: 0.3, transparent: true, opacity: 0.5 }));
-    l.computeLineDistances(); scene.add(l);
+    var turn = new THREE.Mesh(new THREE.CylinderGeometry(2.3, 2.6, 0.5, 64), K.mat.steel({ color: 0x4c525b, roughness: 0.48 })); turn.position.y = Y0 + 0.25; scope.add(turn);
+    var knurl = new THREE.Mesh(new THREE.TorusGeometry(2.45, 0.06, 6, 64), K.mat.steel({ color: 0xe5e9ee, roughness: 0.15 })); knurl.rotation.x = Math.PI / 2; knurl.position.y = Y0 + 0.42; scope.add(knurl);
+    var arm = new THREE.Mesh(new THREE.BoxGeometry(R_DET + 0.4, 0.3, 0.9), K.mat.paint(0x3a404c, { roughness: 0.4 })); arm.position.set((R_DET + 0.4) / 2 + 1.2, Y0 + 0.62, 0); scope.add(arm);
+    var postH = -0.95 - (Y0 + 0.75);
+    var post = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.2, postH, 16), K.mat.steel()); post.position.set(R_DET + 0.9, Y0 + 0.75 + postH / 2, 0); scope.add(post);
+    var brk = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.36, 0.7), K.mat.paint(0x1c1f25, { roughness: 0.4 })); brk.position.set(R_DET + 0.9, -0.85, 0); scope.add(brk);
+    var frame = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.6, 1.6), K.mat.paint(0x22262e, { roughness: 0.35 })); frame.position.set(R_DET + 0.36, 0, 0); scope.add(frame);
+    screenMat = new THREE.MeshStandardMaterial({ color: 0xbfeed6, roughness: 0.6, emissive: 0x3cff9a, emissiveIntensity: 0.12 });
+    var scr = new THREE.Mesh(new THREE.PlaneGeometry(1.3, 1.3), screenMat); scr.rotation.y = -Math.PI / 2; scr.position.set(R_DET + 0.28, 0, 0); scr.userData.noShadow = true; scope.add(scr);
+    var black = K.mat.paint(0x15171c, { roughness: 0.32 }), brass = K.mat.copper({ color: 0xcaa255, roughness: 0.3 });
+    var tube = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 2.4, 28), black); tube.rotation.z = Math.PI / 2; tube.position.set(R_DET + 1.75, 0, 0); scope.add(tube);
+    var obj = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.26, 0.4, 24), brass); obj.rotation.z = Math.PI / 2; obj.position.set(R_DET + 0.6, 0, 0); scope.add(obj);
+    var eye = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.3, 0.55, 28), black); eye.rotation.z = Math.PI / 2; eye.position.set(R_DET + 3.2, 0, 0); scope.add(eye);
+    [R_DET + 1.0, R_DET + 2.9].forEach(function (x) { var r = new THREE.Mesh(new THREE.TorusGeometry(0.3, 0.05, 8, 28), brass); r.rotation.y = Math.PI / 2; r.position.set(x, 0, 0); scope.add(r); });
+    var knob = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.25, 20), brass); knob.rotation.x = Math.PI / 2; knob.position.set(R_DET + 1.9, -0.05, 0.42); scope.add(knob);
+    var lens = new THREE.Mesh(new THREE.CircleGeometry(0.24, 24), K.mat.glass({ opacity: 0.5, color: 0x9fd0ff })); lens.rotation.y = Math.PI / 2; lens.position.set(R_DET + 3.48, 0, 0); scope.add(lens);
+  })();
+
+  // 조명: 체임버 안을 위에서 비추는 작업등
+  (function () {
+    var spot = new THREE.SpotLight(0xfff1dc, 0.45, 90, 0.5, 0.6, 1.2);
+    spot.position.set(-6, 34, 10); spot.target.position.set(0, Y0, 0); scene.add(spot); scene.add(spot.target);
   })();
 
   // 검출 스크린의 섬광 점
   var MAXHIT = 8000, hitPos = new Float32Array(MAXHIT * 3), hitN = 0;
   var hitGeo = new THREE.BufferGeometry(); hitGeo.setAttribute("position", new THREE.BufferAttribute(hitPos, 3)); hitGeo.setDrawRange(0, 0);
-  var hitPts = new THREE.Points(hitGeo, new THREE.PointsMaterial({ color: COL.photon, size: 0.28, transparent: true, opacity: 0.9 }));
+  var hitPts = new THREE.Points(hitGeo, new THREE.PointsMaterial({ color: glowCol(COL.photon, 1.35), size: 0.42, map: K.softDot(), transparent: true, opacity: 0.95, depthWrite: false }));
   hitPts.frustumCulled = false; scene.add(hitPts);
+  // 방금 닿은 섬광(커졌다 사라지는 빛) — 재사용 묶음
+  var FLASH_N = 36, flashes = [], flashIdx = 0, flashMat = new THREE.SpriteMaterial({ map: K.softDot(), color: glowCol(0xd8ffe8, 2.4), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false });
+  for (var fi = 0; fi < FLASH_N; fi++) { var fs = new THREE.Sprite(flashMat.clone()); fs.visible = false; scene.add(fs); flashes.push({ s: fs, age: 9 }); }
   function addHit(theta, phi) {
     var th = theta * Math.PI / 180, i = hitN % MAXHIT;
     hitPos[3 * i] = R_DET * Math.cos(th); hitPos[3 * i + 1] = R_DET * Math.sin(th) * Math.sin(phi); hitPos[3 * i + 2] = R_DET * Math.sin(th) * Math.cos(phi);
     hitN++; hitGeo.setDrawRange(0, Math.min(hitN, MAXHIT)); hitGeo.attributes.position.needsUpdate = true;
+    var f = flashes[flashIdx]; flashIdx = (flashIdx + 1) % FLASH_N;
+    f.age = 0; f.s.visible = true; f.s.position.set(hitPos[3 * i], hitPos[3 * i + 1], hitPos[3 * i + 2]);
   }
   function clearHits() { hitN = 0; hitGeo.setDrawRange(0, 0); }
+  var bursts = [];
 
-  // 궤적 묶음(재사용)
+  // 궤적 묶음(재사용): 빛나는 선 + 빛나는 알파 입자 머리
   var POOL = 90, PTS = 900, pool = [], poolIdx = 0;
-  var headGeo = new THREE.SphereGeometry(0.16, 12, 8);
+  var headGeo = new THREE.SphereGeometry(0.13, 12, 8), headGlowMat = new THREE.SpriteMaterial({ map: K.softDot(), color: glowCol(COL.alpha, 2.4), transparent: true, blending: THREE.AdditiveBlending, depthWrite: false });
   for (var pi = 0; pi < POOL; pi++) {
     var g = new THREE.BufferGeometry(), arr = new Float32Array(PTS * 3);
     g.setAttribute("position", new THREE.BufferAttribute(arr, 3)); g.setDrawRange(0, 0);
-    var mat = new THREE.LineBasicMaterial({ color: COL.alpha, transparent: true, opacity: 0.8 });
-    var line = new THREE.Line(g, mat); line.frustumCulled = false; scene.add(line);
-    var head = new THREE.Mesh(headGeo, new THREE.MeshBasicMaterial({ color: COL.alpha })); head.visible = false; scene.add(head);
+    var mat = new THREE.LineBasicMaterial({ color: COL.alpha, transparent: true, opacity: 0.8, blending: THREE.AdditiveBlending, depthWrite: false });
+    var line = new THREE.Line(g, mat); line.frustumCulled = false; line.renderOrder = 2; scene.add(line);
+    var head = new THREE.Mesh(headGeo, new THREE.MeshBasicMaterial({ color: glowCol(COL.alpha, 3) })); head.visible = false; head.userData.noShadow = true;
+    var hg = new THREE.Sprite(headGlowMat); hg.scale.set(0.9, 0.9, 1); head.add(hg); scene.add(head);
     pool.push({ geo: g, arr: arr, mat: mat, line: line, head: head, n: 0, times: new Float32Array(PTS), active: false, fading: false });
   }
   function launch(res, phi, opt) {
@@ -208,10 +380,10 @@
       f.times[n] = (res.ts[i] - t0) / t1; n++;
     }
     f.n = n; f.idx = 0; f.elapsed = 0; f.dur = opt.dur; f.res = res; f.phi = phi; f.onDone = opt.onDone; f.single = !!opt.single;
-    f.mat.color.set(opt.single ? COL.alpha : 0xffc982); f.mat.opacity = opt.single ? 1 : 0.6;
+    f.mat.color.set(opt.single ? COL.alpha : 0xffc982).multiplyScalar(opt.single ? 2.4 : 1.15); f.mat.opacity = opt.single ? 1 : 0.6;
     f.geo.attributes.position.needsUpdate = true;
     if (opt.instant) { f.geo.setDrawRange(0, n); f.active = false; f.fading = true; f.fadeT = 0; f.head.visible = false; if (opt.onDone) opt.onDone(res, phi); }
-    else { f.geo.setDrawRange(0, 0); f.active = true; f.fading = false; f.head.visible = true; f.head.material.color.set(COL.alpha); }
+    else { f.geo.setDrawRange(0, 0); f.active = true; f.fading = false; f.head.visible = true; f.head.material.color.set(COL.alpha).multiplyScalar(3); }
   }
   function clearTracks() { pool.forEach(function (f) { f.active = false; f.fading = false; f.geo.setDrawRange(0, 0); f.head.visible = false; }); queue.length = 0; }
 
@@ -459,8 +631,25 @@
 
   /* ---------- 매 프레임 ---------- */
   var histTimer = 0;
+  var camAz = 0;
   sim.onFrame(function (dt, t, real) {
     halo.material.opacity = 0.65 + 0.25 * Math.sin(t * 3);
+    // 장치 애니메이션: 잘린 벽은 카메라 쪽을 향함 · 현미경은 섬광 위치로 부드럽게 회전 · 섬광과 표시등
+    var cp = sim.camera.position; camAz = Math.atan2(cp.x, cp.z); wall.rotation.y = camAz;
+    scopeAng = K.damp(scopeAng, Math.min(177, scopeTarget), 2.6, real);
+    scope.rotation.y = -scopeAng * Math.PI / 180;
+    screenPulse = Math.max(0, screenPulse - real * 2.2);
+    screenMat.emissiveIntensity = 0.12 + 3.2 * screenPulse * screenPulse;
+    if (srcGlow) { var fl = 0.8 + 0.2 * Math.sin(t * 23) * Math.sin(t * 7.3); srcGlow.material.opacity = fl; srcGlow.scale.setScalar(0.8 + 0.25 * fl); }
+    if (gaugeLed) gaugeLed.visible = (real > 0 ? (performance.now() % 1400) < 700 : true);
+    nucMesh.rotation.y += real * 0.25;
+    for (var fq = 0; fq < FLASH_N; fq++) {
+      var fx = flashes[fq]; if (!fx.s.visible) continue;
+      fx.age += real; var fk = fx.age / 0.55;
+      if (fk >= 1) { fx.s.visible = false; continue; }
+      fx.s.material.opacity = 1 - fk; fx.s.scale.setScalar(0.45 + 0.9 * Math.sqrt(fk));
+    }
+    for (var bq = bursts.length - 1; bq >= 0; bq--) { bursts[bq].update(real); if (bursts[bq].dead) bursts.splice(bq, 1); }
     // 시범 발사(사용자가 조작하면 멈춤)
     if (state.demo) {
       demoT += dt;
@@ -503,7 +692,11 @@
         f.head.position.set(f.arr[3 * j] + (f.arr[3 * j2] - f.arr[3 * j]) * w, f.arr[3 * j + 1] + (f.arr[3 * j2 + 1] - f.arr[3 * j + 1]) * w, f.arr[3 * j + 2] + (f.arr[3 * j2 + 2] - f.arr[3 * j + 2]) * w);
         if (p >= 1) {
           f.active = false; f.head.visible = false; f.fading = !f.single; f.fadeT = 0;
-          if (f.single) addHit(f.res.theta, f.phi);
+          if (f.single) {
+            addHit(f.res.theta, f.phi);
+            scopeTarget = f.res.theta; screenPulse = 1;
+            bursts.push(K.burst(scene, f.head.position, { color: 0xbfffd8, count: 46, speed: 2.2, life: 0.8, size: 0.2 }));
+          }
           if (f.onDone) f.onDone(f.res, f.phi);
         }
       } else if (f.fading && dt > 0) {
