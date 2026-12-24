@@ -163,6 +163,13 @@
     ].join("\n")
   };
 
+  var ClampShader = {
+    uniforms: { tDiffuse: { value: null }, maxV: { value: 24.0 } },
+    vertexShader: FinalShader.vertexShader,
+    fragmentShader: "uniform sampler2D tDiffuse; uniform float maxV; varying vec2 vUv; void main(){ vec4 c = texture2D(tDiffuse, vUv);" +
+      " vec3 v = c.rgb; if (!(v.r == v.r) || !(v.g == v.g) || !(v.b == v.b)) v = vec3(0.0); gl_FragColor = vec4(clamp(v, 0.0, maxV), c.a); }"
+  };
+
   function ease(t) { return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2; }
 
   /* ---------- 장면 만들기 ---------- */
@@ -249,6 +256,7 @@
       });
       composer = new THREE.EffectComposer(renderer, rt);
       composer.addPass(new THREE.RenderPass(scene, camera));
+      composer.addPass(new THREE.ShaderPass(ClampShader));   /* 반사점 과포화(HalfFloat 넘침) 때 생기는 네모 얼룩 방지 */
       bloom = new THREE.UnrealBloomPass(new THREE.Vector2(256, 256), opts.bloom !== undefined ? opts.bloom : 0.62, 0.42, 0.78);
       composer.addPass(bloom);
       finalPass = new THREE.ShaderPass(FinalShader);

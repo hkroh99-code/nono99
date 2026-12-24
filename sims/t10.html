@@ -641,37 +641,127 @@
     if (f && H.zReady && Math.abs(f.mu - 91.19) / 91.19 < 0.02) mission.complete(2, "미션 3 완료! Z 질량 " + f.mu.toFixed(2) + " GeV, 폭 σ " + f.sigma.toFixed(2) + " GeV");
   }
 
-  /* ================= 3D 검출기 ================= */
+  /* ================= 3D 검출기 (실사: CMS 단면 모형) =================
+     바깥 껍데기는 '안쪽 면'만 그려서(BackSide) 카메라 쪽 절반은 저절로 잘려 보이고,
+     먼 쪽 절반만 벽처럼 보입니다 → 어느 방향에서 보아도 궤적이 가려지지 않습니다.
+     치수는 실제 CMS와 같은 축척(1 m = 1 m)이며 궤적 계산에 쓰는 반지름과 일치합니다. */
   var det = new THREE.Group(); sim.scene.add(det);
-  function shell(r, halfLen, color, opacity) {
-    var g = new THREE.CylinderGeometry(r, r, halfLen * 2, 48, 1, true);
-    var mesh = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: color, transparent: true, opacity: opacity, side: THREE.DoubleSide, depthWrite: false }));
-    mesh.rotation.x = Math.PI / 2; det.add(mesh);
-    [-1, 1].forEach(function (s) { ring(r, s * halfLen, color, Math.min(1, opacity * 6)); });
-    return mesh;
+  // 조명: 낮고 비스듬한 주광 → 반투명 층의 바닥면이 겹겹이 하얗게 뜨지 않고, 먼 쪽 벽에 입체감
+  sim.keyLight.position.set(11, 6.5, 15); sim.keyLight.intensity = 0.95;
+  sim.hemiLight.intensity = 0.5;
+  var fill = new THREE.DirectionalLight(0xbfd4ff, 0.45); fill.position.set(-10, 4, 14); sim.scene.add(fill);
+  function canvasTex(w, h, draw, rx, ry) {
+    var cv = document.createElement("canvas"); cv.width = w; cv.height = h; draw(cv.getContext("2d"), w, h);
+    var t = new THREE.CanvasTexture(cv); t.encoding = THREE.sRGBEncoding; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(rx || 1, ry || 1); t.anisotropy = 4;
+    return t;
   }
-  function ring(r, z, color, opacity) {
-    var pts = []; for (var i = 0; i <= 64; i++) { var a = i / 64 * Math.PI * 2; pts.push(new THREE.Vector3(r * Math.cos(a), r * Math.sin(a), z)); }
-    var l = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: color, transparent: true, opacity: opacity }));
+  /* 실리콘 모듈 무늬(트래커): 직사각형 모듈 + 금색 판독 칩, 모듈 사이는 투명 */
+  function moduleTex(rx, ry) {
+    return canvasTex(256, 128, function (g, w, h) {
+      g.clearRect(0, 0, w, h);
+      for (var i = 0; i < 4; i++) for (var j = 0; j < 2; j++) {
+        var x = i * 64 + 3, y = j * 64 + 3;
+        g.fillStyle = "rgba(52,70,120,0.95)"; g.fillRect(x, y, 58, 58);
+        g.fillStyle = "rgba(120,150,210,0.9)"; g.fillRect(x + 4, y + 4, 50, 1); g.fillRect(x + 4, y + 53, 50, 1);
+        g.fillStyle = "rgba(210,170,80,0.95)"; g.fillRect(x + 6, y + 46, 46, 5);
+      }
+    }, rx, ry);
+  }
+  /* 납텅스텐산염 결정 무늬(ECAL): 촘촘한 사각 결정 */
+  function crystalTex(rx, ry) {
+    return canvasTex(128, 128, function (g, w, h) {
+      g.clearRect(0, 0, w, h);
+      for (var i = 0; i < 8; i++) for (var j = 0; j < 8; j++) {
+        var v = 190 + ((i * 7 + j * 13) % 5) * 9;
+        g.fillStyle = "rgba(" + (v - 40) + "," + v + "," + (v - 30) + ",0.85)"; g.fillRect(i * 16 + 1, j * 16 + 1, 14, 14);
+      }
+    }, rx, ry);
+  }
+  /* 안쪽 면만 보이는 원통 껍데기(다각형 가능) — z축 방향 */
+  function inner(r, z0, z1, sides, mat, start) {
+    var g = new THREE.CylinderGeometry(r, r, z1 - z0, sides, 1, true, start || 0);
+    g.rotateX(Math.PI / 2);
+    var m = new THREE.Mesh(g, mat); m.position.z = (z0 + z1) / 2; m.userData.noShadow = true; det.add(m); return m;
+  }
+  /* 안쪽(원점 쪽)을 향한 원판: 반대쪽 원판만 보임 */
+  var discMats = {};
+  function innerDisc(rIn, rOut, z, sides, mat, start) {
+    var g = new THREE.RingGeometry(rIn, rOut, sides, 1, (start || 0) - Math.PI / 2);   // 다각형 꼭짓점 방향을 원통과 맞춤
+    var dm = discMats[mat.uuid] || (discMats[mat.uuid] = mat.clone());               // 원판은 앞면만(원점 쪽을 향함)
+    dm.side = THREE.FrontSide; dm.userData.envSet = true;
+    var m = new THREE.Mesh(g, dm); m.position.z = z; if (z > 0) m.rotation.y = Math.PI;
+    m.userData.noShadow = true; det.add(m); return m;
+  }
+  /* 반투명 껍데기 재질: 비스듬히 볼 때 환경 반사가 겹겹이 쌓여 뿌옇게 되지 않도록 반사를 약하게 */
+  function tmat(p) {
+    var m = new THREE.MeshStandardMaterial(Object.assign({ transparent: true, depthWrite: false, side: THREE.BackSide, envMapIntensity: 0.08 }, p));
+    m.userData.envSet = true; return m;
+  }
+  function rimLines(R, z, sides, color, opacity, start) {   // 다각형 테두리 선
+    var pts = []; for (var i = 0; i <= sides; i++) { var a = (start || 0) + i / sides * Math.PI * 2; pts.push(new THREE.Vector3(R * Math.sin(a), -R * Math.cos(a), z)); }
+    var l = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: color, transparent: true, opacity: opacity, depthWrite: false }));
     det.add(l); return l;
   }
-  function disc(rIn, rOut, z, color, opacity) {
-    var m = new THREE.Mesh(new THREE.RingGeometry(rIn, rOut, 48), new THREE.MeshBasicMaterial({ color: color, transparent: true, opacity: opacity, side: THREE.DoubleSide, depthWrite: false }));
-    m.position.z = z; det.add(m);
-  }
-  // 바깥부터: 뮤온 검출기(귀환 요크 사이 4층), 솔레노이드, HCAL, ECAL, 트래커, 빔관
-  [4.1, 5.0, 5.9, 6.8].forEach(function (r) { shell(r, 6.6, 0xd96b7e, 0.035); });
-  [7.0, 8.0, 9.0, 10.0].forEach(function (z) { disc(1.2, 6.9, z, 0xd96b7e, 0.03); disc(1.2, 6.9, -z, 0xd96b7e, 0.03); });
-  ring(7.45, 10.8, 0x7880a0, 0.5); ring(7.45, -10.8, 0x7880a0, 0.5);
-  shell(3.15, 6.3, 0xb9bfd3, 0.07);          // 초전도 솔레노이드(3.8 T)
-  shell(2.9, 4.4, 0xff9f43, 0.05);           // HCAL
-  shell(1.77, 3.0, 0x5fd08a, 0.06);          // ECAL 바깥면
-  shell(1.29, 3.0, 0x5fd08a, 0.04);          // ECAL 안쪽면
-  disc(0.32, 1.7, 3.15, 0x5fd08a, 0.05); disc(0.32, 1.7, -3.15, 0x5fd08a, 0.05);
-  shell(1.1, 2.8, 0x7f9cff, 0.05);           // 트래커
-  var pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 30, 8), new THREE.MeshBasicMaterial({ color: 0x7880a0 }));
+  var A12 = Math.PI / 12, C12 = 1 / Math.cos(A12);         // 12각형: 평평한 면이 아래로, 꼭짓점 반지름 = 면까지 거리 / cos15°
+  var WHEELS = [[-6.6, -4.03], [-3.95, -1.31], [-1.23, 1.23], [1.31, 3.95], [4.03, 6.6]];   // 배럴 바퀴 5개(사이 틈 8 cm)
+  var DISKS = [[6.68, 7.75], [7.85, 9.1], [9.2, 10.8]];                                      // 엔드캡 철 원판 3개(한쪽)
+  // 바깥 껍데기(귀환 요크 겉면, 빨간 도장 철) — 먼 쪽 벽만 보임
+  var yokeOuter = tmat({ color: 0x5a161b, metalness: 0.2, roughness: 0.7, opacity: 0.82, envMapIntensity: 0.3 });
+  var yokeLayer = tmat({ color: 0x9a262e, metalness: 0.1, roughness: 0.85, opacity: 0.08 });
+  WHEELS.forEach(function (w) {
+    inner(7.4 * C12, w[0], w[1], 12, yokeOuter, A12);
+    [4.8, 5.7, 6.6].forEach(function (r) { inner(r * C12, w[0], w[1], 12, yokeLayer, A12); });   // 뮤온 검출 층(4.1·5.0·5.9·6.8 m) 사이 철 층
+    rimLines(7.4 * C12, w[0], 12, 0xff8a8a, 0.35, A12); rimLines(7.4 * C12, w[1], 12, 0xff8a8a, 0.35, A12);
+  });
+  [-1, 1].forEach(function (s) {
+    DISKS.forEach(function (d) { inner(7.4 * C12, s * d[0], s * d[1], 12, yokeOuter, A12); rimLines(7.4 * C12, s * d[1], 12, 0xff8a8a, 0.35, A12); });
+    [7.5, 8.5, 9.5].forEach(function (z) { innerDisc(1.2, 6.9 * C12, s * z, 12, yokeLayer, A12); });       // 엔드캡 철(뮤온 원판 7·8·9·10 m 사이)
+    innerDisc(0.3, 7.4 * C12, s * 10.8, 12, yokeOuter, A12);                                             // 맨 끝 마개
+  });
+  // 뮤온 검출 층 표시(아주 옅은 알루미늄 띠) — 측정 위치를 알 수 있도록
+  var chamberMat = tmat({ color: 0xd8dde6, metalness: 0.3, roughness: 0.8, opacity: 0.06 });
+  [4.1, 5.0, 5.9, 6.8].forEach(function (r) { inner(r * C12, -6.6, 6.6, 12, chamberMat, A12); });
+  // 초전도 솔레노이드 저온유지 장치(3.8 T)
+  var solMat = tmat({ color: 0x8d96a3, metalness: 0.6, roughness: 0.5, opacity: 0.13 });
+  inner(3.15, -6.3, 6.3, 64, solMat);
+  [-6.3, 6.3].forEach(function (z) { innerDisc(2.95, 3.15, z, 64, tmat({ color: 0xc9d0da, metalness: 0.8, roughness: 0.35, opacity: 0.5 })); rimLines(3.15, z, 64, 0xd7dde8, 0.6); });
+  // HCAL: 황동 흡수체 쐐기 18개(20°씩)
+  var brass = tmat({ color: 0xb88a3e, metalness: 0.8, roughness: 0.4, opacity: 0.13 });
+  inner(2.9, -4.4, 4.4, 18, brass);
+  [-4.4, 4.4].forEach(function (z) { innerDisc(0.35, 2.9, z, 18, tmat({ color: 0xc89a48, metalness: 0.9, roughness: 0.4, opacity: 0.14 })); rimLines(2.9, z, 18, 0xffc36b, 0.5); });
+  // ECAL: 납텅스텐산염 결정 약 7만 6천 개(무늬로 표현)
+  var ecalMat = tmat({ color: 0xa8dcb8, map: crystalTex(40, 12), metalness: 0.1, roughness: 0.3, opacity: 0.3, emissive: 0x1d4a2c, emissiveIntensity: 0.25 });
+  inner(1.77, -3.0, 3.0, 72, ecalMat);
+  [-3.15, 3.15].forEach(function (z) { innerDisc(0.32, 1.7, z, 48, tmat({ color: 0xbfeccc, map: crystalTex(10, 2), metalness: 0.1, roughness: 0.2, opacity: 0.4, emissive: 0x1d4a2c, emissiveIntensity: 0.4 })); });
+  rimLines(1.77, 3.0, 72, 0x8fe0a8, 0.4); rimLines(1.77, -3.0, 72, 0x8fe0a8, 0.4);
+  // 트래커: 실리콘 픽셀·스트립 층
+  var trkOuter = tmat({ map: moduleTex(14, 6), color: 0xffffff, metalness: 0.45, roughness: 0.3, opacity: 0.55 });
+  inner(1.1, -2.8, 2.8, 48, trkOuter);
+  [[0.75, 1.1, 10, 3], [0.42, 0.7, 6, 2], [0.16, 0.3, 3, 1]].forEach(function (t) {
+    inner(t[0], -t[1], t[1], 32, tmat({ map: moduleTex(t[2], t[3]), color: 0xffffff, metalness: 0.45, roughness: 0.3, opacity: 0.4 }));
+  });
+  [-2.8, 2.8, -1.9, 1.9].forEach(function (z) { innerDisc(0.23, 1.1, z, 40, tmat({ map: moduleTex(2, 1), color: 0xffffff, metalness: 0.45, roughness: 0.3, opacity: 0.35 })); });
+  rimLines(1.1, 2.8, 48, 0x9fb4ff, 0.5); rimLines(1.1, -2.8, 48, 0x9fb4ff, 0.5);
+  // 빔관(베릴륨·스테인리스)
+  var pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 30, 12), new THREE.MeshStandardMaterial({ color: 0xb7bec8, metalness: 0.85, roughness: 0.35 }));
   pipe.rotation.x = Math.PI / 2; sim.scene.add(pipe);
-  var grid = new THREE.GridHelper(30, 30, 0x2a3458, 0x161d33); grid.position.y = -7.8; sim.scene.add(grid);
+  // 받침대(각 바퀴·원판 아래 강철 받침) + 바닥 레일
+  var footMat = new THREE.MeshStandardMaterial({ color: 0x2b2f35, metalness: 0.3, roughness: 0.75 });
+  var feetZ = []; WHEELS.concat(DISKS.map(function (d) { return [-d[1], -d[0]]; }), DISKS).forEach(function (w) { feetZ.push([(w[0] + w[1]) / 2, w[1] - w[0]]); });
+  var feet = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), footMat, feetZ.length * 2), fd = new THREE.Object3D(), fi = 0;
+  feetZ.forEach(function (f) {
+    [-1, 1].forEach(function (s) { fd.position.set(s * 3.2, -7.6, f[0]); fd.scale.set(1.3, 0.4, f[1] * 0.8); fd.updateMatrix(); feet.setMatrixAt(fi++, fd.matrix); });
+  });
+  sim.scene.add(feet);
+  var railMat = new THREE.MeshStandardMaterial({ color: 0x5d636b, metalness: 0.6, roughness: 0.5 });
+  [-3.2, 3.2].forEach(function (x) { var r = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.06, 26), railMat); r.position.set(x, -7.79, 0); sim.scene.add(r); });
+  // 실험 동굴 바닥(콘크리트) + 1 m 격자
+  var floorMat = K.mat.concrete({ color: 0x34373d }); floorMat.envMapIntensity = 0.2; floorMat.userData.envSet = true; floorMat.roughness = 1;
+  var floorAlpha = (function () { var cv = document.createElement("canvas"); cv.width = cv.height = 256; var g = cv.getContext("2d"); var gr = g.createRadialGradient(128, 128, 30, 128, 128, 128); gr.addColorStop(0, "#fff"); gr.addColorStop(0.6, "#ccc"); gr.addColorStop(1, "#000"); g.fillStyle = gr; g.fillRect(0, 0, 256, 256); return new THREE.CanvasTexture(cv); })();
+  floorMat.alphaMap = floorAlpha; floorMat.transparent = true; floorMat.depthWrite = false;
+  var floor = new THREE.Mesh(new THREE.CircleGeometry(24, 64), floorMat); floor.rotation.x = -Math.PI / 2; floor.position.y = -7.82; floor.renderOrder = -1; sim.scene.add(floor);
+  var grid = new THREE.GridHelper(30, 30, 0x8592b8, 0x4c5675); grid.position.y = -7.8; sim.scene.add(grid);
+  grid.material.transparent = true; grid.material.opacity = 0.75; grid.material.depthWrite = false;
   [["트래커", 1.1, 2.0], ["ECAL", 1.55, 0.6], ["HCAL", 2.4, 0.9], ["솔레노이드 3.8 T", 3.2, 1.3], ["뮤온 검출기", 6.0, 2.6]].forEach(function (d) {
     var lb = K.label(d[0], { color: "#a9b0c8", height: d[2] > 1 ? 0.5 : 0.36 }); lb.position.set(-d[1] * 0.71, d[1] * 0.71, -d[2]); det.add(lb);
   });
@@ -709,52 +799,95 @@
   }
 
   var evGroup = new THREE.Group(); sim.scene.add(evGroup);
-  var grow = { t: 1, items: [], late: [] };
+  /* 충돌 연출: 양쪽에서 날아온 양성자 묶음이 만나 번쩍 → 궤적이 자라남 */
+  var bunchL = K.glowSprite(0xff8a7a, 0.9, 2.6), bunchR = K.glowSprite(0xff8a7a, 0.9, 2.6);
+  var vFlash = K.glowSprite(0xfff1d6, 1, 4), vDot = K.glowSprite(0xffffff, 0.35, 3);
+  [bunchL, bunchR, vFlash].forEach(function (sp) { sp.visible = false; sp.renderOrder = 6; sim.scene.add(sp); });
+  vDot.renderOrder = 6; evGroup.add(vDot);
+  var vLight = new THREE.PointLight(0xffe2b8, 0, 9, 2); sim.scene.add(vLight);
+  var bursts = [], lastDrawn = null;
+  var grow = { t: 1, items: [], late: [], heads: [], pop: 1 };
+  var tipV = new THREE.Vector3();
   function disposeObj(o) {
     o.traverse(function (c) {
       if (c.geometry) c.geometry.dispose();
-      if (c.material) { if (c.material.map) c.material.map.dispose(); c.material.dispose(); }
+      if (c.material && !c.material.userData.keep) { if (c.material.map && c.material.map !== K.softDot()) c.material.map.dispose(); c.material.dispose(); }
     });
   }
-  function clearEvent() { evGroup.children.slice().forEach(function (o) { evGroup.remove(o); disposeObj(o); }); grow.items = []; grow.late = []; }
+  function clearEvent() { evGroup.children.slice().forEach(function (o) { if (o === vDot) return; evGroup.remove(o); disposeObj(o); }); grow.items = []; grow.late = []; grow.heads = []; }
   function drawEvent(ev) {
     clearEvent();
-    if (!ev) return;
+    vDot.visible = !!ev;
+    if (!ev) { lastDrawn = null; return; }
     var k = tgExag.get() ? 5 : 1;
-    var vtx = new THREE.Mesh(new THREE.SphereGeometry(0.09, 12, 8), new THREE.MeshBasicMaterial({ color: 0xffffff }));
-    evGroup.add(vtx);
     ev.leps.forEach(function (l) {
       var path = propagate(l, k), col = l.type === "e" ? K.COLORS.electron : K.COLORS.muon;
       var curve = new THREE.CatmullRomCurve3(path.pts);
       var segs = Math.min(500, Math.max(24, path.pts.length));
-      var geo = new THREE.TubeGeometry(curve, segs, 0.045, 6, false);
-      var mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: col }));
+      var geo = new THREE.TubeGeometry(curve, segs, 0.05, 6, false);
+      var mesh = new THREE.Mesh(geo, K.mat.glow(col, 1.6));                 // 빛나는 궤적
+      mesh.userData.noShadow = true;
       geo.setDrawRange(0, 0); evGroup.add(mesh);
-      grow.items.push({ geo: geo, total: geo.index.count });
+      var head = K.glowSprite(col, 0.55, 3); head.renderOrder = 6; head.visible = false; evGroup.add(head);
+      grow.items.push({ geo: geo, total: geo.index.count, curve: curve, head: head });
       if (l.type === "e") {
         var depth = 0.25 + 0.18 * Math.log2(1 + l.E / 5);
-        var box = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.22, depth), new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.75 }));
+        var box = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.22, depth), K.mat.glow(col, 1.2, { additive: true, opacity: 0.85 }));
         box.position.copy(path.end).addScaledVector(path.dir, depth / 2);
         box.lookAt(path.end.clone().addScaledVector(path.dir, depth));
-        box.visible = false; evGroup.add(box); grow.late.push(box);
+        box.visible = false; box.userData.pop = 1; evGroup.add(box); grow.late.push(box);
+        var dep = K.glowSprite(col, 0.9, 1.6); dep.position.copy(box.position); dep.visible = false; dep.userData.pop = 0.9; evGroup.add(dep); grow.late.push(dep);
       } else {
         path.hits.forEach(function (h) {
-          var hb = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.34, 0.12), new THREE.MeshBasicMaterial({ color: 0xff9fbf, transparent: true, opacity: 0.85 }));
-          hb.position.copy(h); hb.lookAt(0, 0, h.z); hb.visible = false; evGroup.add(hb); grow.late.push(hb);
+          var hb = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.34, 0.12), K.mat.glow(0xff7aa6, 1.1, { additive: true, opacity: 0.9 }));
+          hb.position.copy(h); hb.lookAt(0, 0, h.z); hb.visible = false; hb.userData.pop = 1; evGroup.add(hb); grow.late.push(hb);
         });
       }
       var lb = K.label(lepName(l) + "  pT " + fmt(l.pt, 3) + " GeV", { color: l.type === "e" ? "#9fdcff" : "#ffb3cb", height: 0.5 });
       lb.position.copy(path.end).addScaledVector(path.dir, l.type === "e" ? 1.0 : 0.6);
       lb.visible = false; evGroup.add(lb); grow.late.push(lb);
     });
-    grow.t = 0;
+    // 같은 사건을 다시 그릴 때(정답 확인 등)는 충돌 연출 없이 궤적만 다시 자람
+    grow.t = ev === lastDrawn ? 0 : -0.45;
+    lastDrawn = ev;
+  }
+  function flashAt0() {
+    vFlash.visible = true; vFlash.userData.t = 0;
+    var b = K.burst(sim.scene, new THREE.Vector3(0, 0, 0), { color: 0xffd08a, count: 70, speed: 2.2, life: 0.7, size: 0.16 });
+    bursts.push(b);
   }
   sim.onFrame(function (dt, t, real) {
+    var r = real || 0.016;
+    for (var i = bursts.length - 1; i >= 0; i--) { bursts[i].update(r); if (bursts[i].dead) bursts.splice(i, 1); }
+    if (vFlash.visible) {
+      vFlash.userData.t += r;
+      var f = Math.max(0, 1 - vFlash.userData.t / 0.55);
+      vFlash.scale.setScalar(0.6 + 3.2 * Math.sqrt(1 - f)); vFlash.material.opacity = f; vLight.intensity = 5 * f * f;
+      if (f <= 0) { vFlash.visible = false; vLight.intensity = 0; }
+    }
+    vDot.material.opacity = 0.75 + 0.25 * Math.sin(t * 3);                 // 충돌점이 은은하게 깜박임
+    // 궤적이 다 자라면 검출 신호(뮤온 적중·ECAL 에너지)가 톡 튀어나옴
+    if (grow.pop < 1) {
+      grow.pop = Math.min(1, grow.pop + r / 0.35);
+      var sc = Math.max(0.05, K.ease(grow.pop) * (1 + 0.35 * Math.sin(Math.PI * grow.pop)));   // 살짝 커졌다 제자리
+      grow.late.forEach(function (o) { if (!o.userData.pop) return; o.scale.setScalar(o.isSprite ? o.userData.pop * sc : sc); });
+    }
     if (grow.t >= 1) return;
-    grow.t = Math.min(1, grow.t + (real || 0.016) / 0.9);
+    if (grow.t < 0) {                                                       // 양성자 묶음이 다가옴
+      grow.t = Math.min(0, grow.t + r);
+      var zz = 11 * (-grow.t / 0.45);
+      bunchL.visible = bunchR.visible = grow.t < 0;
+      bunchL.position.set(0, 0, -zz); bunchR.position.set(0, 0, zz);
+      if (grow.t >= 0) { bunchL.visible = bunchR.visible = false; flashAt0(); }
+      return;
+    }
+    grow.t = Math.min(1, grow.t + r / 0.9);
     var e = 1 - Math.pow(1 - grow.t, 2);
-    grow.items.forEach(function (it) { it.geo.setDrawRange(0, Math.floor(it.total * e / 6) * 6); });
-    if (grow.t >= 1) grow.late.forEach(function (o) { o.visible = true; });
+    grow.items.forEach(function (it) {
+      it.geo.setDrawRange(0, Math.floor(it.total * e / 6) * 6);
+      it.head.visible = grow.t < 1; if (it.head.visible) { it.curve.getPoint(e, tipV); it.head.position.copy(tipV); }
+    });
+    if (grow.t >= 1) { grow.late.forEach(function (o) { o.visible = true; }); grow.pop = 0; }
   });
 
   /* ---------- 회전 ---------- */
@@ -917,7 +1050,7 @@
   setDataset("mass");
 
   // 테스트·수업용 훅(콘솔에서 확인 가능)
-  window.T10 = { H: H, fit: gaussFit, state: function () { return { key: cur && cur.key, n: cur && cur.masses.length, fit: H.fit, last: H.last, list: nav.list && nav.list.length, ev: curEvent() }; }, applyPreset: applyPreset, doFit: doFit, windowStats: windowStats, recordNow: recordNow };
+  window.T10 = { sim: sim, H: H, fit: gaussFit, state: function () { return { key: cur && cur.key, n: cur && cur.masses.length, fit: H.fit, last: H.last, list: nav.list && nav.list.length, ev: curEvent() }; }, applyPreset: applyPreset, doFit: doFit, windowStats: windowStats, recordNow: recordNow };
 })();
 </script>
 </body>
